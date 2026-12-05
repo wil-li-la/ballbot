@@ -343,12 +343,20 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         # integral: the ball sticks over about 1 deg of tilt, so that integral can rest anywhere in that band
         # (seen: -2.1 deg one run, +1.7 deg the next, against a measured plate error of 0.8 deg).
         st.update(active=True, bias=st.get("bias_learned", (0.0, 0.0)),
-                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0)
+                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0, vf=None)
     dt = min(now - st["t"], 0.1)
     st["t"] = now
     if not valid or vel_mm is None:
         st["u"] = (st["u"][0] * PID.dropout_decay, st["u"][1] * PID.dropout_decay)
         return st["u"]
+    # Velocity through a first-order low-pass before the law: the Kalman velocity scatters ~8 mm/s per axis on
+    # the rig, and dr * v_r alone turned that into ~1 deg of tilt chatter (3 <-> 8 deg in the trace).
+    fc = c["v_lpf_hz"]
+    if fc > 0:
+        av = 1.0 - math.exp(-2.0 * math.pi * fc * dt)
+        vf = st.get("vf") or vel_mm
+        vel_mm = (vf[0] + av * (vel_mm[0] - vf[0]), vf[1] + av * (vel_mm[1] - vf[1]))
+    st["vf"] = vel_mm
     R, vstar, ang = traj.orbit_ref(now + latency["s"])
     if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
         lim = c["r_int_max"]
