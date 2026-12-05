@@ -6,7 +6,7 @@
   "laps": 10,
   "direction": 1,
   "ramp_s": 3.0,
-  "ff_gain": 0.6,
+  "ff_gain": 1.0,
   "settle_mm": 8.0,
   "adapt": 0.4,
   "edge_margin_mm": 5.0,

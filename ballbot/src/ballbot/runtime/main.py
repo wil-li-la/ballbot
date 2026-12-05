@@ -96,7 +96,13 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # (see predict()). plant_accel_mm_s2 = ball acceleration per unit sin(tilt) as measured on this rig (well below
 # g*5/7); pred_gain scales that term, 0 = ball velocity extrapolation only.
 PID_DEFAULTS = {"kp": 0.0063, "ki": 0.00005, "kd": 0.006025, "alpha": 0.65, "beta": 0.3, "latency_s": 0.08,
-                "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0}
+                "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0,
+                "plate_coupling_mm": 0.0, "act_delay_s": 0.12, "act_lag_s": 0.08}
+# plate_coupling_mm: the camera sits on the base, so when the plate tilts the ball moves with it in the image
+# (measured 2026-12-05: 0.37 x the ring's shift, ~28 mm per unit sin(tilt), in phase with the plate) although it
+# has not rolled. That apparent motion fed back into the loop and sustained a 3.5 Hz oscillation. It is removed
+# from the measurement with a model of the plate's response to the commands: act_delay_s pure delay then a
+# first-order lag act_lag_s (fit of the ring's response to the commands).
 PID_PATH = os.getenv("BALLBOT_PID", str(REPO_ROOT / "config" / "pid.json"))
 
 
@@ -137,6 +143,9 @@ PID = PIDcontroller(kp, ki, kd, alpha, beta, max_theta=model.maxtheta, conversio
 
 latency = {"s": pid_cfg["latency_s"]}
 predictor = {"gain": pid_cfg["pred_gain"], "accel": pid_cfg["plant_accel_mm_s2"]}
+plate_model = {"coupling": pid_cfg["plate_coupling_mm"], "delay": pid_cfg["act_delay_s"], "lag": pid_cfg["act_lag_s"]}
+print(f"[PID] plate coupling {plate_model['coupling']} mm per unit sin(tilt), actuator {plate_model['delay']} s + "
+      f"lag {plate_model['lag']} s", flush=True)
 print(f"[PID] predictor gain {predictor['gain']} plant accel {predictor['accel']:.0f} mm/s^2", flush=True)
 print(f"[PID] latency compensation {latency['s'] * 1000:.0f} ms", flush=True)
 
@@ -159,6 +168,7 @@ def _watch_pid_file(period_s=1.0):
         PID.alpha, PID.beta = cfg["alpha"], cfg["beta"]
         latency["s"] = cfg["latency_s"]
         predictor["gain"], predictor["accel"] = cfg["pred_gain"], cfg["plant_accel_mm_s2"]
+        plate_model.update(coupling=cfg["plate_coupling_mm"], delay=cfg["act_delay_s"], lag=cfg["act_lag_s"])
         print(f"[PID] reloaded kp={PID.kp} ki={PID.ki} kd={PID.kd} alpha={PID.alpha} beta={PID.beta} "
               f"latency_s={latency['s']} pred_gain={predictor['gain']} plant_accel={predictor['accel']}", flush=True)
 
@@ -241,7 +251,7 @@ print(f"[MODE] {RUN_MODE}", flush=True)
 trace_file = None
 if os.environ.get("BALLBOT_TRACE"):
     trace_file = open(os.environ["BALLBOT_TRACE"], "w", buffering=1)
-    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r\n")
+    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r,xc,yc\n")
 
 
 def plate_cols():
@@ -283,10 +293,41 @@ def predict(x, y, vel, now):
     return (x + vx * tau + A * dpx, y + vy * tau + A * dpy), (vx + A * dvx, vy + A * dvy)
 
 
+# The plate's own tilt as the commands drive it (sin(tilt) along the downhill, image axes): the command
+# act_delay_s ago through a first-order lag act_lag_s.
+plate_tilt = {"u": (0.0, 0.0), "du": (0.0, 0.0), "t": None}
+
+
+def _update_plate_tilt(now):
+    d, lag = plate_model["delay"], max(plate_model["lag"], 1e-3)
+    ud = (0.0, 0.0)
+    for ti, ux, uy in cmd_hist:                     # command in force at now - delay
+        if ti <= now - d:
+            ud = (ux, uy)
+        else:
+            break
+    t0 = plate_tilt["t"]
+    dt = 0.0 if t0 is None else min(now - t0, 0.1)
+    u = plate_tilt["u"]
+    du = ((ud[0] - u[0]) / lag, (ud[1] - u[1]) / lag)
+    a = 1.0 - math.exp(-dt / lag)
+    plate_tilt.update(u=(u[0] + a * (ud[0] - u[0]), u[1] + a * (ud[1] - u[1])), du=du, t=now)
+
+
 def update_robot_pos(x_t, y_t, x, y, valid):
     raw_x, raw_y = x, y
     now = time.perf_counter()
     vel = cam.ball_velocity if (valid and hasattr(cam, "ball_velocity")) else None   # Kalman velocity, px/s
+    # Remove the apparent motion the plate's tilt gives the ball in the image (see plate_coupling_mm): control
+    # on where the ball is on the plate, not where the camera sees it move with the plate.
+    _update_plate_tilt(now)
+    kc = plate_model["coupling"] / cam.mm_per_px                      # px per unit sin(tilt)
+    if kc:
+        (u0, u1), (d0, d1) = plate_tilt["u"], plate_tilt["du"]
+        x, y = x - kc * u0, y - kc * u1
+        if vel is not None:
+            vel = (vel[0] - kc * d0, vel[1] - kc * d1)
+    corr_x, corr_y = x, y
     if vel is not None:
         (x, y), vel = predict(x, y, vel, now)
     stream_state.update(pred=(x, y) if vel is not None else None)
@@ -296,7 +337,7 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     # Setpoint: the trajectory's reference at the time this command acts (the prediction's time), as an
     # offset from the plate centre. The D term gets the velocity error, so a moving setpoint is not braked.
     ball_r = cam.last_radius * k if (valid and getattr(cam, "last_radius", None)) else None
-    traj.step(now, ((raw_x - x_t) * k, (raw_y - y_t) * k), vel_mm, valid, ball_r)
+    traj.step(now, ((corr_x - x_t) * k, (corr_y - y_t) * k), vel_mm, valid, ball_r)
     (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
     stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
     d_err = (vel_mm[0] - rvx, vel_mm[1] - rvy) if vel_mm is not None else None
@@ -324,7 +365,7 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     if trace_file is not None:
         v = vel or (0.0, 0.0)
         trace_file.write(f"{time.perf_counter():.4f},{int(valid)},{raw_x},{raw_y},{x:.2f},{y:.2f},"
-                         f"{v[0]:.1f},{v[1]:.1f},{theta:.3f},{phi:.1f},{plate_cols()}\n")
+                         f"{v[0]:.1f},{v[1]:.1f},{theta:.3f},{phi:.1f},{plate_cols()},{corr_x:.2f},{corr_y:.2f}\n")
     stream_state.update(valid=valid, theta=theta, phi=phi)
     robot.Goto_N_time_spherical(theta, phi, 8.26)
 
