@@ -134,6 +134,10 @@ class Camera:
         self._kf_t = 0.0
         self._kf_last_meas = 0.0
         self._dbg_window = None
+        # Apparent ball shift (px) the plate's tilt causes in the image right now (set by main.py from its model
+        # of the plate's response). The Kalman filter tracks the ball on the plate, i.e. the image position minus
+        # this, so its velocity has no plate motion in it; search window and gate work in image coordinates.
+        self.meas_offset = (0.0, 0.0)
         self.acquire_support = 0.7       # stricter arc support to start a new track
         self.confirm_frames = 3          # consecutive detections before the track is reported
         self._confirm = 0
@@ -215,7 +219,10 @@ class Camera:
     def coordinate_shape(self, image):
         now = time.perf_counter()
         h, w = image.shape[:2]
+        ox, oy = self.meas_offset
         pred = self._kf_predict(now)
+        if pred is not None:
+            pred = (pred[0] + ox, pred[1] + oy)                # where to look in the image
         x0, y0, x1, y1 = 0, 0, w, h
         if pred is not None:
             half = int(1.5 * self._r_est() + self.search_margin_px)
@@ -254,7 +261,7 @@ class Camera:
             if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
                 self._established = False
             return self._report(None, "shape")
-        self._kf_update(best[0], best[1], now)
+        self._kf_update(best[0] - ox, best[1] - oy, now)
         # a real ball is seen again and again where the filter expects it; a flicker is not.
         # Report the track only after confirm_frames consecutive detections, and only while it keeps
         # being seen (min_hits of the last hit_window frames).

@@ -295,7 +295,7 @@ def predict(x, y, vel, now):
 
 # The plate's own tilt as the commands drive it (sin(tilt) along the downhill, image axes): the command
 # act_delay_s ago through a first-order lag act_lag_s.
-plate_tilt = {"u": (0.0, 0.0), "du": (0.0, 0.0), "t": None}
+plate_tilt = {"u": (0.0, 0.0), "t": None}
 
 
 def _update_plate_tilt(now):
@@ -309,24 +309,15 @@ def _update_plate_tilt(now):
     t0 = plate_tilt["t"]
     dt = 0.0 if t0 is None else min(now - t0, 0.1)
     u = plate_tilt["u"]
-    du = ((ud[0] - u[0]) / lag, (ud[1] - u[1]) / lag)
     a = 1.0 - math.exp(-dt / lag)
-    plate_tilt.update(u=(u[0] + a * (ud[0] - u[0]), u[1] + a * (ud[1] - u[1])), du=du, t=now)
+    plate_tilt.update(u=(u[0] + a * (ud[0] - u[0]), u[1] + a * (ud[1] - u[1])), t=now)
 
 
 def update_robot_pos(x_t, y_t, x, y, valid):
     raw_x, raw_y = x, y
     now = time.perf_counter()
     vel = cam.ball_velocity if (valid and hasattr(cam, "ball_velocity")) else None   # Kalman velocity, px/s
-    # Remove the apparent motion the plate's tilt gives the ball in the image (see plate_coupling_mm): control
-    # on where the ball is on the plate, not where the camera sees it move with the plate.
-    _update_plate_tilt(now)
-    kc = plate_model["coupling"] / cam.mm_per_px                      # px per unit sin(tilt)
-    if kc:
-        (u0, u1), (d0, d1) = plate_tilt["u"], plate_tilt["du"]
-        x, y = x - kc * u0, y - kc * u1
-        if vel is not None:
-            vel = (vel[0] - kc * d0, vel[1] - kc * d1)
+    # x, y and vel already have the plate's apparent motion removed (camera.meas_offset, set in process())
     corr_x, corr_y = x, y
     if vel is not None:
         (x, y), vel = predict(x, y, vel, now)
@@ -406,7 +397,11 @@ def process():
             time.sleep(0.001)
             continue
 
-        # Vision
+        # Vision. The plate's apparent motion (see plate_coupling_mm) is removed inside the tracker, before
+        # its Kalman filter, so position and velocity are the ball's on the plate.
+        _update_plate_tilt(time.perf_counter())
+        kc = plate_model["coupling"] / cam.mm_per_px                  # px per unit sin(tilt)
+        cam.meas_offset = (kc * plate_tilt["u"][0], kc * plate_tilt["u"][1])
         x, y, valid = cam.coordinate(frame_copy)
         if count % 25 == 0:
             traj.read_config()         # config/trajectory.json edits (a stat call; the file is read on change)
