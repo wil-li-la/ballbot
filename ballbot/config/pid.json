@@ -10,7 +10,7 @@
   "plate_coupling_mm": 28.0,
   "act_delay_s": 0.12,
   "act_lag_s": 0.08,
-  "i_max_mm_s": 35.0,
+  "i_max_mm_s": 80.0,
   "deadzone_mm": 1.5,
   "d_lpf_hz": 10.0,
   "max_tilt_deg": 10.0

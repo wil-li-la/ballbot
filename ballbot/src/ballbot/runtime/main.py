@@ -335,6 +335,7 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     vel = cam.ball_velocity if (valid and hasattr(cam, "ball_velocity")) else None   # Kalman velocity, px/s
     # x, y and vel already have the plate's apparent motion removed (camera.meas_offset, set in process())
     corr_x, corr_y = x, y
+    vel_meas = vel                                                    # measured (Kalman), not predicted
     if vel is not None:
         (x, y), vel = predict(x, y, vel, now)
     stream_state.update(pred=(x, y) if vel is not None else None)
@@ -344,7 +345,10 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     # Setpoint: the trajectory's reference at the time this command acts (the prediction's time), as an
     # offset from the plate centre. The D term gets the velocity error, so a moving setpoint is not braked.
     ball_r = cam.last_radius * k if (valid and getattr(cam, "last_radius", None)) else None
-    traj.step(now, ((corr_x - x_t) * k, (corr_y - y_t) * k), vel_mm, valid, ball_r)
+    # The trajectory judges "still" on the measured velocity: the predicted one includes the commands in flight
+    # and reads ~20 mm/s while a ball held by a few degrees of tilt does not move.
+    vm = (vel_meas[0] * k, vel_meas[1] * k) if vel_meas is not None else None
+    traj.step(now, ((corr_x - x_t) * k, (corr_y - y_t) * k), vm, valid, ball_r)
     (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
     stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
     d_err = (vel_mm[0] - rvx, vel_mm[1] - rvy) if vel_mm is not None else None
