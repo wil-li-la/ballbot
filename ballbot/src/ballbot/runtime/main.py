@@ -354,7 +354,8 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         return st["u"]
     R, vstar, ang = traj.orbit_ref(now + latency["s"])
     if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
-        st["r_int"] = min(max(st["r_int"] + (math.hypot(px, py) - R) * dt, -20.0), 20.0)
+        lim = c["r_int_max"]
+        st["r_int"] = min(max(st["r_int"] + (math.hypot(px, py) - R) * dt, -lim), lim)
     ax, ay = orbit_accel((px, py), vel_mm, R, vstar, ang, c["direction"], c["kr"], c["dr"], c["kt"],
                          c["ki_r"], st["r_int"])
     # Constant tilt bias (plate level): it shifts the orbit's centre. The centre is the ball's mean position
