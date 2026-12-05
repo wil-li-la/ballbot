@@ -8,6 +8,6 @@
   "ramp_s": 3.0,
   "ff_gain": 0.6,
   "settle_mm": 8.0,
-  "adapt": 0.7,
+  "adapt": 0.4,
   "max_radius_mm": 55.0
 }
