@@ -339,13 +339,10 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
     c = traj.cfg
     st = orbit_state
     if not st["active"]:
-        # Take over from the balance PID: keep the tilt its integral was holding (the plate's level error),
-        # as the starting bias; the orbit's centre drift then refines it.
-        sx, sy = PID.ki * PID.sum_err_x, PID.ki * PID.sum_err_y
-        n = math.hypot(sx, sy)
-        sb = math.sin(math.radians(PID.max_theta * math.tanh(PID.beta * n))) if n > 0 else 0.0
-        sb = min(sb, math.sin(math.radians(c["bias_max_deg"])))
-        st.update(active=True, bias=(-sb * sx / n, -sb * sy / n) if n > 0 else (0.0, 0.0),
+        # Start from the bias learned in earlier runs of this process (0 at first). Not from the balance PID's
+        # integral: the ball sticks over about 1 deg of tilt, so that integral can rest anywhere in that band
+        # (seen: -2.1 deg one run, +1.7 deg the next, against a measured plate error of 0.8 deg).
+        st.update(active=True, bias=st.get("bias_learned", (0.0, 0.0)),
                   centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0)
     dt = min(now - st["t"], 0.1)
     st["t"] = now
@@ -377,6 +374,7 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         bmax = math.sin(math.radians(c["bias_max_deg"]))      # a plate level error, not a steering command
         n = math.hypot(bx, by)
         st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
+        st["bias_learned"] = st["bias"]
     A = predictor["accel"]
     ux, uy = ax / A + st["bias"][0], ay / A + st["bias"][1]
     al = PID.alpha                                          # same output smoothing as the PID
