@@ -17,7 +17,7 @@ from .robotKinematics import RobotKinematics
 from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
-from .trajectory import Trajectory
+from .trajectory import Trajectory, orbit_accel
 
 #-----------------------------
 # FOR HEADLESS
@@ -329,6 +329,49 @@ def _update_plate_tilt(now):
     plate_tilt.update(u=(u[0] + a * (ud[0] - u[0]), u[1] + a * (ud[1] - u[1])), t=now)
 
 
+# Path following round the circle (trajectory control "orbit"): see trajectory.orbit_accel.
+orbit_state = {"active": False, "bias": (0.0, 0.0), "centre": (0.0, 0.0), "u": (0.0, 0.0), "t": None, "r_int": 0.0}
+
+
+def _orbit_command(now, px, py, vel_mm, valid, k):
+    """sin(tilt) command (downhill, image axes) for path following. px, py: predicted ball offset from the
+    centre (mm) at the time the command acts; vel_mm: predicted velocity (mm/s)."""
+    c = traj.cfg
+    st = orbit_state
+    if not st["active"]:
+        # Take over from the balance PID: keep the tilt its integral was holding (the plate's level error),
+        # as the starting bias; the orbit's centre drift then refines it.
+        sx, sy = PID.ki * PID.sum_err_x, PID.ki * PID.sum_err_y
+        n = math.hypot(sx, sy)
+        sb = math.sin(math.radians(PID.max_theta * math.tanh(PID.beta * n))) if n > 0 else 0.0
+        st.update(active=True, bias=(-sb * sx / n, -sb * sy / n) if n > 0 else (0.0, 0.0),
+                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0)
+    dt = min(now - st["t"], 0.1)
+    st["t"] = now
+    if not valid or vel_mm is None:
+        st["u"] = (st["u"][0] * PID.dropout_decay, st["u"][1] * PID.dropout_decay)
+        return st["u"]
+    R, vstar, ang = traj.orbit_ref(now + latency["s"])
+    if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
+        st["r_int"] = min(max(st["r_int"] + (math.hypot(px, py) - R) * dt, -20.0), 20.0)
+    ax, ay = orbit_accel((px, py), vel_mm, R, vstar, ang, c["direction"], c["kr"], c["dr"], c["kt"],
+                         c["ki_r"], st["r_int"])
+    # Constant tilt bias (plate level): it shifts the orbit's centre. The centre is the ball's mean position
+    # over about a lap; integrate it away slowly.
+    a = dt / max(c["period_s"], 0.5)
+    cx = st["centre"][0] + a * (px - st["centre"][0])
+    cy = st["centre"][1] + a * (py - st["centre"][1])
+    st["centre"] = (cx, cy)
+    if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
+        b = st["bias"]
+        st["bias"] = (b[0] - c["ki_bias"] * cx * dt, b[1] - c["ki_bias"] * cy * dt)
+    A = predictor["accel"]
+    ux, uy = ax / A + st["bias"][0], ay / A + st["bias"][1]
+    al = PID.alpha                                          # same output smoothing as the PID
+    st["u"] = (al * ux + (1 - al) * st["u"][0], al * uy + (1 - al) * st["u"][1])
+    return st["u"]
+
+
 def update_robot_pos(x_t, y_t, x, y, valid):
     raw_x, raw_y = x, y
     now = time.perf_counter()
@@ -349,24 +392,30 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     # and reads ~20 mm/s while a ball held by a few degrees of tilt does not move.
     vm = (vel_meas[0] * k, vel_meas[1] * k) if vel_meas is not None else None
     traj.step(now, ((corr_x - x_t) * k, (corr_y - y_t) * k), vm, valid, ball_r)
-    (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
-    stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
-    d_err = (vel_mm[0] - rvx, vel_mm[1] - rvy) if vel_mm is not None else None
-    theta, phi_img = PID.pid((x_t * k + rx, y_t * k + ry), (x * k, y * k), valid=valid, velocity=d_err)
-    # PID tilt as sin(tilt) along the downhill direction (image axes): phi_img is the image direction of the
-    # ball from the setpoint, and the side to lower is opposite it.
-    s = math.sin(math.radians(theta))
-    ux, uy = -s * math.cos(math.radians(phi_img)), -s * math.sin(math.radians(phi_img))
-    # Feedforward: the tilt that gives the reference's acceleration on this plant (ball acceleration per unit
-    # sin(tilt) = plant_accel_mm_s2), e.g. the pull towards the centre that keeps the ball on a circle
-    if valid:
-        g = traj.ff_gain() / predictor["accel"]
-        ux, uy = ux + g * rax, uy + g * ray
+    orbiting = traj.state in ("circle", "exit") and traj.cfg["control"] == "orbit"
+    if orbiting:
+        ux, uy = _orbit_command(now, (x - x_t) * k, (y - y_t) * k, vel_mm, valid, k)
+        stream_state.update(ref=None)
+    else:
+        orbit_state["active"] = False
+        (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
+        stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
+        d_err = (vel_mm[0] - rvx, vel_mm[1] - rvy) if vel_mm is not None else None
+        theta, phi_img = PID.pid((x_t * k + rx, y_t * k + ry), (x * k, y * k), valid=valid, velocity=d_err)
+        # PID tilt as sin(tilt) along the downhill direction (image axes): phi_img is the image direction of
+        # the ball from the setpoint, and the side to lower is opposite it.
+        s = math.sin(math.radians(theta))
+        ux, uy = -s * math.cos(math.radians(phi_img)), -s * math.sin(math.radians(phi_img))
+        # Feedforward: the tilt that gives the reference's acceleration on this plant (ball acceleration per
+        # unit sin(tilt) = plant_accel_mm_s2), e.g. the pull towards the centre that keeps the ball on a circle
+        if valid:
+            g = traj.ff_gain() / predictor["accel"]
+            ux, uy = ux + g * rax, uy + g * ray
     s_max = math.sin(math.radians(out_cap["deg"]))
     s = math.hypot(ux, uy)
     if s > s_max:
         ux, uy, s = ux * s_max / s, uy * s_max / s, s_max
-        if valid:
+        if valid and not orbiting:
             PID.sum_err_x, PID.sum_err_y = PID.sum_prev       # anti-windup: no integration while capped
     theta = math.degrees(math.asin(s))
     # The kinematics take phi = the side to lower in their own frame (servo s2 / channel 15 at 0 deg, s1 at 120,

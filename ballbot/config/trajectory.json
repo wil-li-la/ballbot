@@ -11,5 +11,11 @@
   "adapt": 0.4,
   "edge_margin_mm": 5.0,
   "min_outside": 0.9,
-  "max_radius_mm": 55.0
+  "max_radius_mm": 55.0,
+  "control": "orbit",
+  "kr": 12.0,
+  "dr": 4.5,
+  "kt": 2.0,
+  "ki_r": 4.0,
+  "ki_bias": 0.0001
 }

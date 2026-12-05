@@ -27,7 +27,13 @@ from pathlib import Path
 DEFAULTS = {"mode": "center", "diameter_mm": 100.0, "measure": "edge", "period_s": 4.0, "laps": 10, "direction": 1,
             "ramp_s": 3.0, "ff_gain": 1.0, "settle_mm": 5.0, "settle_speed_mm_s": 20.0, "settle_s": 1.5,
             "countdown_s": 3.0, "lost_abort_s": 0.6, "adapt": 0.4, "max_radius_mm": 55.0,
-            "edge_margin_mm": 5.0, "min_outside": 0.9, "max_tries_factor": 2.0}
+            "edge_margin_mm": 5.0, "min_outside": 0.9, "max_tries_factor": 2.0,
+            "control": "orbit", "kr": 12.0, "dr": 4.5, "kt": 2.0, "ki_r": 4.0, "ki_bias": 0.0001}
+# control: "orbit" = path following (orbit_accel below: hold the radius and the speed along the circle, no
+# time-indexed point to chase); "track" = the moving setpoint + PID + feedforward + per-lap radius learning.
+# kr (1/s^2), dr (1/s): radial spring and damping; kt (1/s): speed loop; ki_r (1/s^3): integral of the radius
+# error, so a plant gain unlike plant_accel_mm_s2 does not leave the ball off the radius; ki_bias: slow removal of a constant
+# tilt bias (plate level) from the orbit's centre drift, sin(tilt) per mm*s.
 # A lap counts only when the ball stays outside the asked line for min_outside of it (edge: the ball's outer
 # edge at or beyond the diameter_mm circle; center: its centre). The ball is aimed edge_margin_mm outside the
 # line so that its lap-to-lap wobble stays outside. A run gives up after laps * max_tries_factor tries.
@@ -153,6 +159,22 @@ class Trajectory:
             return 0.0, 0.0
         return self.c_corr[0] + r * math.cos(a), self.c_corr[1] + r * math.sin(a)
 
+    def orbit_ref(self, t):
+        """Path-following reference at time t: (radius mm, speed mm/s along the circle, angle of the old
+        moving point, used only to pick a direction while the ball is near the centre)."""
+        c = self.cfg
+        w = self._omega()
+        if self.state == "circle":
+            R = self.target_r * _smooth((t - self.t0) / c["ramp_s"])
+            a = self.phase0 + w * (t - self.t0)
+        elif self.state == "exit":
+            R = self.target_r * (1 - _smooth((t - self.t0) / c["ramp_s"]))
+            a = self._exit_phase + w * (t - self.t0)
+        else:
+            return 0.0, 0.0, 0.0
+        R = min(R, c["max_radius_mm"])
+        return R, abs(w) * R, a
+
     def _radius(self):
         return min(self.target_r + self.r_corr, self.cfg["max_radius_mm"])
 
@@ -269,7 +291,7 @@ class Trajectory:
             ox = sum(p[0] for p in xy) / len(xy)
             oy = sum(p[1] for p in xy) / len(xy)
             rb = sum(math.hypot(px - ox, py - oy) for px, py in xy) / len(xy)
-            g = c["adapt"]
+            g = c["adapt"] if c["control"] == "track" else 0.0
             self._r_goal = min(max(self._r_goal + g * (self.target_r - rb), -15.0), 15.0)
             cx, cy = self._c_goal[0] - g * ox, self._c_goal[1] - g * oy
             n = math.hypot(cx, cy)
@@ -299,3 +321,25 @@ class Trajectory:
             self._mtime = self.path.stat().st_mtime
         except (OSError, ValueError) as e:
             self.log(f"[TRAJ] could not set mode {mode} in {self.path}: {e}")
+
+
+def orbit_accel(p, v, R, vstar, ang_ref, direction, kr, dr, kt, ki_r=0.0, r_int=0.0):
+    """Acceleration (mm/s^2, image axes) that makes the circle of radius R round the centre an attracting orbit
+    travelled at speed vstar: in polar coordinates round the centre
+        radial      a_r = -kr (r - R) - dr v_r - v_t^2 / r     (spring to the circle + the centripetal pull)
+        tangential  a_t =  kt (vstar - v_t)                    (speed along the circle)
+    r_int: the integral of (r - R) over time (mm*s), kept by the caller.
+    p, v: ball position (mm, from the centre) and velocity (mm/s). Unlike tracking a moving point, a ball that
+    is late or early is not pulled across the circle: phase is free, only radius and speed are controlled."""
+    r = math.hypot(p[0], p[1])
+    if r > 3.0:
+        er = (p[0] / r, p[1] / r)
+    else:                                   # near the centre the radial direction is undefined: use the reference's
+        er = (math.cos(ang_ref), math.sin(ang_ref))
+        r = max(r, 3.0)
+    et = (-er[1] * direction, er[0] * direction)
+    vr = v[0] * er[0] + v[1] * er[1]
+    vt = v[0] * et[0] + v[1] * et[1]
+    ar = -kr * (r - R) - ki_r * r_int - dr * vr - (vt * vt) / r
+    at = kt * (vstar - vt)
+    return ar * er[0] + at * et[0], ar * er[1] + at * et[1]
