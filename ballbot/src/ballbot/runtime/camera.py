@@ -135,8 +135,15 @@ class Camera:
         self._kf_last_meas = 0.0
         self._dbg_window = None
         self.acquire_support = 0.7       # stricter arc support to start a new track
-        self.confirm_frames = 3          # consistent detections before the track is reported
+        self.confirm_frames = 3          # consecutive detections before the track is reported
         self._confirm = 0
+        # A track stays reported only while the ball keeps being seen: of the last hit_window frames at
+        # least min_hits must have a detection. A real ball is found in nearly every frame; a fragment of
+        # something else (paper corner, glare) flickers in and out and would otherwise, once confirmed,
+        # pass every later flicker within track_timeout_s.
+        self.hit_window, self.min_hits = 10, 6
+        self._hits = deque(maxlen=self.hit_window)
+        self._established = False
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
         self._rng = np.random.default_rng(0)
         self._dbg_edges = None
@@ -238,15 +245,25 @@ class Camera:
             best = (cx, cy, r)
             break
 
+        if pred is None:                                       # no track: start afresh
+            self._hits.clear()
+            self._established = False
+        self._hits.append(best is not None)
         if best is None:
-            if pred is None:
-                self._confirm = 0
+            self._confirm = 0
+            if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
+                self._established = False
             return self._report(None, "shape")
         self._kf_update(best[0], best[1], now)
         # a real ball is seen again and again where the filter expects it; a flicker is not.
-        # Report the track only after confirm_frames consistent detections.
-        self._confirm = self._confirm + 1 if pred is not None else 1
-        if self._confirm < self.confirm_frames:
+        # Report the track only after confirm_frames consecutive detections, and only while it keeps
+        # being seen (min_hits of the last hit_window frames).
+        self._confirm += 1
+        if self._confirm >= self.confirm_frames:
+            self._established = True
+        if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
+            self._established = False
+        if not self._established:
             return self._report(None, "shape")
         fx = min(max(float(self._kf_s[0]), 0.0), w - 1.0)
         fy = min(max(float(self._kf_s[1]), 0.0), h - 1.0)

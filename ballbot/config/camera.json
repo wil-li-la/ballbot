@@ -1,10 +1,10 @@
 {
-  "mm_per_px": 0.752,
+  "mm_per_px": 0.718,
   "plate_center_px": [
     139.8,
     73.9
   ],
-  "measured": "2026-12-05, Camera Module 3 Wide + clip lens, 267x150 frame: 50 mm paper edge = 66.5 px; plate centre/radius = fit of the ring's inner edge (90 px); rotation = image angle of servo ch15 (user: ch15 top, ch13 lower right, ch14 lower left in the stream)",
+  "measured": "2026-12-05 (re-measured after the lens moved): 50 mm paper edge = 69.6 px -> 0.718 mm/px; ring inner edge 94 px -> 67.5 mm (startup calibration gets 0.721 from the ring); earlier 66.5 px / 90 px gave the same ring/paper ratio. Camera Module 3 Wide + clip lens, 267x150 frame; rotation = image angle of servo ch15 (user: ch15 top, ch13 lower right, ch14 lower left in the stream)",
   "plate_radius_mm": 67.7,
   "rotation_deg": 270.0
 }

@@ -4,7 +4,7 @@ States:
   center     hold the plate centre (the default)
   settle     a circle run was asked for: hold the centre until the ball has stayed still near it
   countdown  3, 2, 1 on the stream, still holding the centre
-  circle     the setpoint runs round the circle; the radius grows from 0 to radius_mm over ramp_s (so the ball is
+  circle     the setpoint runs round the circle; the radius grows from 0 to the target over ramp_s (so the ball is
              not jerked off the centre), laps are counted from the ball's own angle round the centre
   exit       after `laps` laps the radius shrinks back to 0 over ramp_s, then back to center
 
@@ -21,9 +21,16 @@ import math
 import time
 from pathlib import Path
 
-DEFAULTS = {"mode": "center", "radius_mm": 50.0, "period_s": 4.0, "laps": 10, "direction": 1,
+# diameter_mm + measure say what the asked circle is: "center" = the path of the ball's centre has that diameter,
+# "edge" = the circle swept by the ball's outer edge has it (centre radius = diameter/2 - ball radius, the ball
+# radius measured by the camera while the ball settles).
+DEFAULTS = {"mode": "center", "diameter_mm": 100.0, "measure": "edge", "period_s": 4.0, "laps": 10, "direction": 1,
             "ramp_s": 3.0, "ff_gain": 1.0, "settle_mm": 5.0, "settle_speed_mm_s": 20.0, "settle_s": 1.5,
-            "countdown_s": 3.0, "lost_abort_s": 0.6, "adapt": 0.7, "max_radius_mm": 55.0}
+            "countdown_s": 3.0, "lost_abort_s": 0.6, "adapt": 0.4, "max_radius_mm": 55.0,
+            "edge_margin_mm": 5.0, "min_outside": 0.9, "max_tries_factor": 2.0}
+# A lap counts only when the ball stays outside the asked line for min_outside of it (edge: the ball's outer
+# edge at or beyond the diameter_mm circle; center: its centre). The ball is aimed edge_margin_mm outside the
+# line so that its lap-to-lap wobble stays outside. A run gives up after laps * max_tries_factor tries.
 
 
 def _smooth(s):
@@ -43,7 +50,8 @@ class Trajectory:
         self.phase0 = 0.0           # setpoint angle at the start of the circle
         self.still_since = None
         self.lost_since = None
-        self.laps_done = 0
+        self.laps_done = 0          # laps that met the standard
+        self.tries = 0              # laps rolled
         self._ang_prev = None
         self._ang_total = 0.0
         self._lap_xy = []           # ball offsets from the centre during the current lap, mm
@@ -59,6 +67,8 @@ class Trajectory:
         self._r_goal = 0.0
         self._c_goal = (0.0, 0.0)
         self._last_step = None
+        self.ball_r = 15.5          # ball radius, mm: measured while the ball settles (median), frozen at GO
+        self._ball_rs = []
         self.read_config(force=True)
 
     # ---- config ----------------------------------------------------------------------------------------------
@@ -144,7 +154,20 @@ class Trajectory:
         return self.c_corr[0] + r * math.cos(a), self.c_corr[1] + r * math.sin(a)
 
     def _radius(self):
-        return min(self.cfg["radius_mm"] + self.r_corr, self.cfg["max_radius_mm"])
+        return min(self.target_r + self.r_corr, self.cfg["max_radius_mm"])
+
+    @property
+    def line_r(self):
+        """Ball-centre radius at which the lap standard is just met, mm."""
+        r = self.cfg["diameter_mm"] / 2
+        if self.cfg["measure"] == "edge":
+            r -= self.ball_r
+        return r
+
+    @property
+    def target_r(self):
+        """Radius the ball's centre should run on, mm: edge_margin_mm outside the line."""
+        return self.line_r + self.cfg["edge_margin_mm"]
 
     def reference(self, t):
         """Position, velocity, acceleration of the setpoint at time t, offsets from the centre in mm."""
@@ -157,7 +180,7 @@ class Trajectory:
         return p0, v, a
 
     # ---- state machine, once per control step ----------------------------------------------------------------
-    def step(self, now, ball_mm, vel_mm, valid):
+    def step(self, now, ball_mm, vel_mm, valid, ball_r_mm=None):
         """ball_mm: the measured ball offset from the centre (mm); vel_mm its velocity (mm/s)."""
         c = self.cfg
         self._walk_corrections(now)
@@ -177,12 +200,17 @@ class Trajectory:
             self.lost_since = None
 
         if self.state == "settle":
+            if ball_r_mm:
+                self._ball_rs = (self._ball_rs + [ball_r_mm])[-100:]
             d = math.hypot(*ball_mm)
             sp = math.hypot(*vel_mm) if vel_mm else 0.0
             if d <= c["settle_mm"] and sp <= c["settle_speed_mm_s"]:
                 self.still_since = self.still_since or now
                 if now - self.still_since >= c["settle_s"]:
-                    self.log(f"[TRAJ] ball still at {d:.1f} mm from the centre: countdown")
+                    if len(self._ball_rs) >= 20:
+                        self.ball_r = sorted(self._ball_rs)[len(self._ball_rs) // 2]
+                    self.log(f"[TRAJ] ball still at {d:.1f} mm from the centre, ball radius {self.ball_r:.1f} mm: "
+                             f"countdown")
                     self._enter("countdown", now)
             else:
                 self.still_since = None
@@ -192,22 +220,23 @@ class Trajectory:
             if left <= 0:
                 self.phase0 = math.atan2(ball_mm[1], ball_mm[0]) if math.hypot(*ball_mm) > 1.0 else 0.0
                 self._enter("circle", now)
-                self.laps_done, self._ang_prev, self._ang_total, self._lap_xy = 0, None, 0.0, []
+                self.laps_done, self.tries, self._ang_prev, self._ang_total, self._lap_xy = 0, 0, None, 0.0, []
                 self.lap_stats = []
-                self.log(f"[TRAJ] GO: {c['laps']} laps, radius {c['radius_mm']} mm, period {c['period_s']} s")
+                self.log(f"[TRAJ] GO: {c['laps']} laps, {c['diameter_mm']:.0f} mm circle ({c['measure']}), ball centre "
+                         f"radius {self.target_r:.1f} mm, period {c['period_s']} s")
             self.message = str(max(1, math.ceil(left)))
         elif self.state == "circle":
             self._count(now, ball_mm)
-            if self.laps_done >= c["laps"]:
-                self.log(f"[TRAJ] {self.laps_done} laps done: back to the centre")
+            if self.laps_done >= c["laps"] or self.tries >= c["laps"] * c["max_tries_factor"]:
+                self.log(f"[TRAJ] {self.laps_done} laps met the standard in {self.tries} tries: back to the centre")
                 self._to_exit(now)
                 self._write_mode("center")
-            self.message = f"lap {self.laps_done}/{c['laps']}"
+            self.message = f"laps {self.laps_done}/{c['laps']} (tries {self.tries})"
         elif self.state == "exit":
             if now - self.t0 >= c["ramp_s"]:
                 self._enter("center", now)
                 self._summary()
-            self.message = f"done: {self.laps_done} laps"
+            self.message = f"done: {self.laps_done} laps in {self.tries} tries"
         else:
             self.message = ""
 
@@ -225,26 +254,32 @@ class Trajectory:
             d = (a - self._ang_prev + math.pi) % (2 * math.pi) - math.pi
             self._ang_total += d * c["direction"]
         self._ang_prev = a
-        if self._ang_total >= 2 * math.pi * (self.laps_done + 1):
-            self.laps_done += 1
+        if self._ang_total >= 2 * math.pi * (self.tries + 1):
+            self.tries += 1
             xy = self._lap_xy
             rs = [math.hypot(px, py) for px, py in xy]
             mean = sum(rs) / len(rs)
-            rms = math.sqrt(sum((x - c["radius_mm"]) ** 2 for x in rs) / len(rs))
-            self.lap_stats.append((self.laps_done, mean, rms))
+            rms = math.sqrt(sum((x - self.target_r) ** 2 for x in rs) / len(rs))
+            outside = sum(r >= self.line_r for r in rs) / len(rs)
+            ok = outside >= c["min_outside"]
+            self.laps_done += int(ok)
+            self.lap_stats.append((self.tries, mean, rms, 2 * (mean + self.ball_r), outside, ok))
             # The ball's own circle this lap: its centre is the mean position over the lap, its radius the mean
             # distance from that centre. Move the setpoint circle by what was missed (adapt = fraction per lap).
             ox = sum(p[0] for p in xy) / len(xy)
             oy = sum(p[1] for p in xy) / len(xy)
             rb = sum(math.hypot(px - ox, py - oy) for px, py in xy) / len(xy)
             g = c["adapt"]
-            self._r_goal = min(max(self._r_goal + g * (c["radius_mm"] - rb), -15.0), 15.0)
+            self._r_goal = min(max(self._r_goal + g * (self.target_r - rb), -15.0), 15.0)
             cx, cy = self._c_goal[0] - g * ox, self._c_goal[1] - g * oy
             n = math.hypot(cx, cy)
             self._c_goal = (cx, cy) if n <= 10.0 else (cx * 10.0 / n, cy * 10.0 / n)
-            self.log(f"[TRAJ] lap {self.laps_done}: mean radius {mean:.1f} mm, rms error {rms:.1f} mm, "
+            self.log(f"[TRAJ] try {self.tries}: {'COUNTS' if ok else 'does not count'} ({outside:.0%} outside the line, "
+                     f"need {c['min_outside']:.0%}; {self.laps_done}/{c['laps']}), mean radius {mean:.1f} mm "
+                     f"(edge circle {2 * (mean + self.ball_r):.0f} mm), "
+                     f"rms error {rms:.1f} mm, "
                      f"min {min(rs):.1f} max {max(rs):.1f}; ball circle r {rb:.1f} centre ({ox:+.1f},{oy:+.1f}) "
-                     f"-> setpoint r {min(c['radius_mm'] + self._r_goal, c['max_radius_mm']):.1f} "
+                     f"-> setpoint r {min(self.target_r + self._r_goal, c['max_radius_mm']):.1f} "
                      f"centre ({self._c_goal[0]:+.1f},{self._c_goal[1]:+.1f})")
             self._lap_xy = []
 
@@ -252,7 +287,8 @@ class Trajectory:
         if self.lap_stats:
             m = sum(s[1] for s in self.lap_stats) / len(self.lap_stats)
             e = math.sqrt(sum(s[2] ** 2 for s in self.lap_stats) / len(self.lap_stats))
-            self.log(f"[TRAJ] run done: {len(self.lap_stats)} laps, mean radius {m:.1f} mm, rms error {e:.1f} mm")
+            self.log(f"[TRAJ] run done: {self.laps_done} laps counted of {len(self.lap_stats)} tries, mean radius {m:.1f} mm (centre circle "
+                     f"{2 * m:.0f} mm, edge circle {2 * (m + self.ball_r):.0f} mm), rms error {e:.1f} mm")
 
     def _write_mode(self, mode):
         """Put the file back to center after a run, so the next edit to "circle" starts a new one."""
