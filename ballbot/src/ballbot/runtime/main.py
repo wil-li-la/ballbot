@@ -417,6 +417,9 @@ def start_stream(port):
         cv2.circle(big, (x_t * 4, y_t * 4), rg, (255, 255, 255), 2)
         cv2.putText(big, f"{D / 10:.0f} cm", (x_t * 4 + int(rg * 0.71) + 6, y_t * 4 - int(rg * 0.71)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        if traj.state in ("settle", "countdown", "circle", "exit") and traj.cfg["measure"] == "edge":
+            # thin white: where the ball's centre is when its edge touches the line (the lap standard)
+            cv2.circle(big, (x_t * 4, y_t * 4), int(traj.line_r / cam.mm_per_px * 4), (200, 200, 200), 1)
         if traj.state in ("settle", "countdown", "circle", "exit"):   # yellow: where the ball's centre should run
             R = traj.target_r / cam.mm_per_px
             cv2.circle(big, (x_t * 4, y_t * 4), int(R * 4), (0, 255, 255), 1)
@@ -470,7 +473,8 @@ def start_stream(port):
         elif msg:
             last = traj.lap_stats[-1] if traj.lap_stats else None
             if last and traj.state in ("circle", "exit", "center"):
-                msg += f"   last lap: edge circle {last[3] / 10:.1f} cm, rms {last[2]:.1f} mm"
+                msg += (f"   last: {'OK' if last[5] else 'no'} {last[4]:.0%} outside, "
+                        f"edge circle {last[3] / 10:.1f} cm")
             cv2.putText(big, msg, (10, big.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5)
             cv2.putText(big, msg, (10, big.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
         return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()

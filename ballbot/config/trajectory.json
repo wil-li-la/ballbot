@@ -9,5 +9,7 @@
   "ff_gain": 0.6,
   "settle_mm": 8.0,
   "adapt": 0.4,
+  "edge_margin_mm": 5.0,
+  "min_outside": 0.9,
   "max_radius_mm": 55.0
 }
