@@ -344,6 +344,7 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         sx, sy = PID.ki * PID.sum_err_x, PID.ki * PID.sum_err_y
         n = math.hypot(sx, sy)
         sb = math.sin(math.radians(PID.max_theta * math.tanh(PID.beta * n))) if n > 0 else 0.0
+        sb = min(sb, math.sin(math.radians(c["bias_max_deg"])))
         st.update(active=True, bias=(-sb * sx / n, -sb * sy / n) if n > 0 else (0.0, 0.0),
                   centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0)
     dt = min(now - st["t"], 0.1)
@@ -362,13 +363,29 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
     cx = st["centre"][0] + a * (px - st["centre"][0])
     cy = st["centre"][1] + a * (py - st["centre"][1])
     st["centre"] = (cx, cy)
-    if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
+    # Only while the ball really goes round (tangential speed at least half the set speed, near the radius):
+    # a ball that stalls makes "the centre" its own position, and integrating that fights the radial loop
+    # (seen 2026-12-05: bias wound up to 7 deg against a stalled ball until it was thrown off).
+    r_now = math.hypot(px, py)
+    e_r = (px / r_now, py / r_now) if r_now > 1e-6 else (1.0, 0.0)
+    vt = (-e_r[1] * vel_mm[0] + e_r[0] * vel_mm[1]) * c["direction"]
+    going_round = vt > 0.5 * vstar and abs(r_now - R) < 0.3 * R
+    if traj.state == "circle" and now - traj.t0 > c["ramp_s"] and going_round:
         b = st["bias"]
-        st["bias"] = (b[0] - c["ki_bias"] * cx * dt, b[1] - c["ki_bias"] * cy * dt)
+        bx, by = b[0] - c["ki_bias"] * cx * dt, b[1] - c["ki_bias"] * cy * dt
+        bmax = math.sin(math.radians(c["bias_max_deg"]))      # a plate level error, not a steering command
+        n = math.hypot(bx, by)
+        st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
     A = predictor["accel"]
     ux, uy = ax / A + st["bias"][0], ay / A + st["bias"][1]
     al = PID.alpha                                          # same output smoothing as the PID
     st["u"] = (al * ux + (1 - al) * st["u"][0], al * uy + (1 - al) * st["u"][1])
+    if now - st.get("log_t", 0.0) >= 2.0:                  # what the slow loops are doing, every 2 s
+        st["log_t"] = now
+        bd = (math.degrees(st["bias"][0]), math.degrees(st["bias"][1]))
+        print(f"[ORBIT] {traj.state} R {R:.1f} r {math.hypot(px, py):.1f} r_int {st['r_int']:+.1f} "
+              f"(a {-c['ki_r'] * st['r_int']:+.0f} mm/s2) centre ({cx:+.1f},{cy:+.1f}) "
+              f"bias ({bd[0]:+.2f},{bd[1]:+.2f}) deg  a ({ax:+.0f},{ay:+.0f}) mm/s2", flush=True)
     return st["u"]
 
 
