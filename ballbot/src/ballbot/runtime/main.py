@@ -343,7 +343,7 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         # integral: the ball sticks over about 1 deg of tilt, so that integral can rest anywhere in that band
         # (seen: -2.1 deg one run, +1.7 deg the next, against a measured plate error of 0.8 deg).
         st.update(active=True, bias=st.get("bias_learned", (0.0, 0.0)),
-                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0, vf=None, lap_seen=traj.tries)
+                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0, vf=None, lap_seen=traj.tries, oc=(0.0, 0.0))
     dt = min(now - st["t"], 0.1)
     st["t"] = now
     if not valid or vel_mm is None:
@@ -358,6 +358,7 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         vel_mm = (vf[0] + av * (vel_mm[0] - vf[0]), vf[1] + av * (vel_mm[1] - vf[1]))
     st["vf"] = vel_mm
     R, vstar, ang = traj.orbit_ref(now + latency["s"])
+    px, py = px - st["oc"][0], py - st["oc"][1]          # relative to the learned orbit centre
     if traj.state == "circle" and now - traj.t0 > c["ramp_s"]:
         lim = c["r_int_max"]
         st["r_int"] = min(max(st["r_int"] + (math.hypot(px, py) - R) * dt, -lim), lim)
@@ -384,16 +385,14 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
         st["bias_learned"] = st["bias"]
     A = predictor["accel"]
-    # Per lap, like the "track" control's setpoint learning (which got 10 laps in run2): a constant tilt b moves
-    # the orbit's centre by about A*b/kr, so a lap whose circle sat at (ox, oy) asks for b -= adapt*kr*(ox, oy)/A.
+    # Per lap, like the "track" control's setpoint learning (10 laps in run2): move the orbit's own centre by
+    # adapt * (where the lap's circle sat). A geometric correction, 1:1, so it needs no plant model (the per-lap
+    # bias version went through kr/A and swung the bias +-0.6 deg a lap on noise).
     if traj.tries != st.get("lap_seen", traj.tries) and traj.state == "circle":
         ox, oy = traj.last_lap_centre
-        g = c["adapt"] * c["kr"] / A
-        bx, by = st["bias"][0] - g * ox, st["bias"][1] - g * oy
-        bmax = math.sin(math.radians(c["bias_max_deg"]))
-        n = math.hypot(bx, by)
-        st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
-        st["bias_learned"] = st["bias"]
+        qx, qy = st["oc"][0] - c["adapt"] * ox, st["oc"][1] - c["adapt"] * oy
+        n = math.hypot(qx, qy)
+        st["oc"] = (qx, qy) if n <= 10.0 else (qx * 10.0 / n, qy * 10.0 / n)
     st["lap_seen"] = traj.tries
     ux, uy = ax / A + st["bias"][0], ay / A + st["bias"][1]
     al = PID.alpha                                          # same output smoothing as the PID
