@@ -26,8 +26,14 @@ class PIDcontroller:
         self.last_time = None
 
         # Anti-windup / dropout behavior
-        self.I_MAX = 788.0   # mm*s (was 2000 px*s at 0.394 mm/px)
+        self.I_MAX = 788.0   # mm*s (was 2000 px*s at 0.394 mm/px); main.py sets it from pid.json i_max_mm_s
         self.dropout_decay = 0.90  # 0.9 -> ramps toward 0 in ~10 cycles
+        # deadzone_mm: errors this small give no P/I action, so the servos stop hunting inside their own
+        # deadband (one PCA9685 count ~0.4 deg of tilt; the plate ignores ~0.7 deg). d_lpf_hz: low-pass on the
+        # velocity the D term uses.
+        self.deadzone = 0.0
+        self.d_lpf_hz = 0.0
+        self._d_x = self._d_y = 0.0
 
     def pid(self, target, current, valid=True, velocity=None):
         """target, current in mm; velocity: the ball's (vx, vy) in mm/s from a tracker, if there is one. The setpoint is fixed, so
@@ -49,11 +55,16 @@ class PIDcontroller:
             # When theta=0, phi is irrelevant; keep 0 for determinism
             return 0.0, 0.0
            
-        # Errors (keeping your sign convention)
+        # Errors (keeping your sign convention), with the deadzone taken off the magnitude
         err_x = current[0] - target[0]
         err_y = current[1] - target[1]
+        n = math.hypot(err_x, err_y)
+        if self.deadzone > 0:
+            k = max(n - self.deadzone, 0.0) / n if n > 1e-9 else 0.0
+            err_x, err_y = err_x * k, err_y * k
 
-        # Integral (once!)
+        # Integral (once!); undone below while the output is saturated (anti-windup)
+        sum_prev = self.sum_prev = (self.sum_err_x, self.sum_err_y)
         self.sum_err_x += err_x * dt
         self.sum_err_y += err_y * dt
         self.sum_err_x = max(-self.I_MAX, min(self.I_MAX, self.sum_err_x))
@@ -65,6 +76,11 @@ class PIDcontroller:
         else:
             d_err_x = (err_x - self.prev_err_x) / dt
             d_err_y = (err_y - self.prev_err_y) / dt
+        if self.d_lpf_hz > 0:
+            a = dt / (dt + 1.0 / (2 * math.pi * self.d_lpf_hz))
+            self._d_x += a * (d_err_x - self._d_x)
+            self._d_y += a * (d_err_y - self._d_y)
+            d_err_x, d_err_y = self._d_x, self._d_y
 
         # PID output
         pid_x = self.kp * err_x + self.ki * self.sum_err_x + self.kd * d_err_x
@@ -84,7 +100,8 @@ class PIDcontroller:
             theta = min(max(0.0, self.beta * r), self.max_theta)
         else:
             theta = max(0.0, self.max_theta * math.tanh(self.beta * r))
-
+        if theta >= 0.95 * self.max_theta:
+            self.sum_err_x, self.sum_err_y = sum_prev
         # State update
         self.prev_err_x = err_x
         self.prev_err_y = err_y

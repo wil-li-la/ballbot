@@ -97,7 +97,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # g*5/7); pred_gain scales that term, 0 = ball velocity extrapolation only.
 PID_DEFAULTS = {"kp": 0.0063, "ki": 0.00005, "kd": 0.006025, "alpha": 0.65, "beta": 0.3, "latency_s": 0.08,
                 "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0,
-                "plate_coupling_mm": 0.0, "act_delay_s": 0.12, "act_lag_s": 0.08}
+                "plate_coupling_mm": 0.0, "act_delay_s": 0.12, "act_lag_s": 0.08,
+                "i_max_mm_s": 788.0, "deadzone_mm": 0.0, "d_lpf_hz": 0.0, "max_tilt_deg": 0.0}
+# i_max_mm_s: integral clamp (with ki it bounds the tilt the integral can hold, so a plate-level error is
+# removed without the stick-slip a free integral gave). max_tilt_deg: output cap (0 = the kinematics' limit);
+# near 16 deg the linkage approaches a singular pose.
 # plate_coupling_mm: the camera sits on the base, so when the plate tilts the ball moves with it in the image
 # (measured 2026-12-05: 0.37 x the ring's shift, ~28 mm per unit sin(tilt), in phase with the plate) although it
 # has not rolled. That apparent motion fed back into the loop and sustained a 3.5 Hz oscillation. It is removed
@@ -141,6 +145,17 @@ print(f"[PID] kp={kp} ki={ki} kd={kd} alpha={alpha} beta={beta}", flush=True)
 PID = PIDcontroller(kp, ki, kd, alpha, beta, max_theta=model.maxtheta, conversion="tanh")
 
 
+def _apply_pid_extras(cfg):
+    PID.I_MAX, PID.deadzone, PID.d_lpf_hz = cfg["i_max_mm_s"], cfg["deadzone_mm"], cfg["d_lpf_hz"]
+    out_cap["deg"] = min(cfg["max_tilt_deg"], model.maxtheta) if cfg["max_tilt_deg"] > 0 else model.maxtheta
+
+
+out_cap = {"deg": model.maxtheta}
+_apply_pid_extras(pid_cfg)
+print(f"[PID] i_max {PID.I_MAX} deadzone {PID.deadzone} mm d_lpf {PID.d_lpf_hz} Hz tilt cap {out_cap['deg']:.1f} deg",
+      flush=True)
+
+
 latency = {"s": pid_cfg["latency_s"]}
 predictor = {"gain": pid_cfg["pred_gain"], "accel": pid_cfg["plant_accel_mm_s2"]}
 plate_model = {"coupling": pid_cfg["plate_coupling_mm"], "delay": pid_cfg["act_delay_s"], "lag": pid_cfg["act_lag_s"]}
@@ -169,6 +184,7 @@ def _watch_pid_file(period_s=1.0):
         latency["s"] = cfg["latency_s"]
         predictor["gain"], predictor["accel"] = cfg["pred_gain"], cfg["plant_accel_mm_s2"]
         plate_model.update(coupling=cfg["plate_coupling_mm"], delay=cfg["act_delay_s"], lag=cfg["act_lag_s"])
+        _apply_pid_extras(cfg)
         print(f"[PID] reloaded kp={PID.kp} ki={PID.ki} kd={PID.kd} alpha={PID.alpha} beta={PID.beta} "
               f"latency_s={latency['s']} pred_gain={predictor['gain']} plant_accel={predictor['accel']}", flush=True)
 
@@ -342,10 +358,12 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     if valid:
         g = traj.ff_gain() / predictor["accel"]
         ux, uy = ux + g * rax, uy + g * ray
-    s_max = math.sin(math.radians(model.maxtheta))
+    s_max = math.sin(math.radians(out_cap["deg"]))
     s = math.hypot(ux, uy)
     if s > s_max:
         ux, uy, s = ux * s_max / s, uy * s_max / s, s_max
+        if valid:
+            PID.sum_err_x, PID.sum_err_y = PID.sum_prev       # anti-windup: no integration while capped
     theta = math.degrees(math.asin(s))
     # The kinematics take phi = the side to lower in their own frame (servo s2 / channel 15 at 0 deg, s1 at 120,
     # s3 at 240), which is the image direction minus rotation_deg.

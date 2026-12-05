@@ -118,6 +118,21 @@ class RobotController:
             for s in (self.s1, self.s2, self.s3):
                 s.actuation_range = 270
                 s.set_pulse_width_range(500, 2500)
+            # Motion commands go out as one I2C burst to channels 13-15 (s1, s3, s2), so all three legs latch in
+            # the same PWM frame instead of up to a frame apart. Needs the PCA9685's register auto-increment.
+            self._pca = self.kit._pca
+            if not self._pca.mode1_reg & 0x20:
+                self._pca.mode1_reg = self._pca.mode1_reg | 0x20
+            self._pca_freq = self._pca.frequency   # read once: the property queries the chip
+            self._counts = None          # last PWM counts written, (s1, s2, s3)
+            self._last_angles = None     # last servo-space angles sent, after the slew limit
+            self._last_t = None
+        # A count step is 0.66 servo-deg (~0.4 deg of plate tilt) and the servos' own deadband is about as big:
+        # commands that move a servo by less than HOLD_COUNTS are not sent, so the legs stop hunting +-1 count
+        # around a point the plate does not follow anyway. SLEW_DEG_S keeps commands within what the servos
+        # can do (~400 deg/s for this class at 6 V), which also cuts current spikes.
+        self.HOLD_COUNTS = int(os.getenv("BALLBOT_HOLD_COUNTS", "2"))
+        self.SLEW_DEG_S = float(os.getenv("BALLBOT_SLEW_DEG_S", "250"))
 
         # Debug / bookkeeping
         self.debug = False
@@ -183,6 +198,7 @@ class RobotController:
             if self.hw_enabled:
                 for s in (self.s1, self.s2, self.s3):
                     s.angle = None
+                self._counts = self._last_angles = None
         except Exception as e:
             print("Disarm error:", e, flush=True)
         self.armed = False
@@ -208,10 +224,7 @@ class RobotController:
         c1 = apply_cal(a1, self.cal["s1"])
         c2 = apply_cal(a2, self.cal["s2"])
         c3 = apply_cal(a3, self.cal["s3"])
-
-        self.s1.angle = c1
-        self.s2.angle = c2
-        self.s3.angle = c3
+        c1, c2, c3 = self._write_burst(c1, c2, c3)
 
         if self.debug:
             now = time.time()
@@ -221,10 +234,37 @@ class RobotController:
                 self._last_cmd = cmd
                 self._last_print_t = now
 
+    def _write_burst(self, c1, c2, c3):
+        """Slew-limit, hold small changes, and write the three channels in one I2C transaction.
+        Returns the servo angles actually commanded."""
+        now = time.perf_counter()
+        target = [c1, c2, c3]
+        if self._last_angles is not None:
+            dt = min(max(now - self._last_t, 0.001), 0.05)
+            m = self.SLEW_DEG_S * dt
+            target = [p + max(-m, min(m, t - p)) for t, p in zip(target, self._last_angles)]
+        self._last_t = now
+        freq = self._pca_freq
+        counts = [int(round((500.0 + 2000.0 * a / 270.0) * freq * 4096 / 1e6)) for a in target]
+        if self._counts is not None:
+            counts = [c if abs(c - p) >= self.HOLD_COUNTS else p for c, p in zip(counts, self._counts)]
+        self._last_angles = target
+        if counts == self._counts:
+            return tuple(target)
+        self._counts = counts
+        n1, n2, n3 = counts
+        buf = bytearray([0x06 + 4 * 13])                       # LED13_ON_L; auto-increment covers 13, 14, 15
+        for n in (n1, n3, n2):                                 # channel 13 = s1, 14 = s3, 15 = s2
+            buf += bytes([0, 0, n & 0xFF, (n >> 8) & 0x0F])
+        with self._pca.i2c_device as dev:
+            dev.write(buf)
+        return tuple(target)
+
     def _force_servo_angles(self, s1, s2, s3):
         """Input is SERVO space angles."""
         if not self.hw_enabled:
             return
+        self._counts = self._last_angles = None        # written outside the burst path: start it afresh
         self.s1.angle = s1
         self.s2.angle = s2
         self.s3.angle = s3

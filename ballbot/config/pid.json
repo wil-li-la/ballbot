@@ -1,6 +1,6 @@
 {
   "kp": 0.07234,
-  "ki": 0.0001269,
+  "ki": 0.018,
   "kd": 0.02284,
   "alpha": 0.65,
   "beta": 0.3,
@@ -9,5 +9,9 @@
   "plant_accel_mm_s2": 2200.0,
   "plate_coupling_mm": 28.0,
   "act_delay_s": 0.12,
-  "act_lag_s": 0.08
+  "act_lag_s": 0.08,
+  "i_max_mm_s": 35.0,
+  "deadzone_mm": 1.5,
+  "d_lpf_hz": 10.0,
+  "max_tilt_deg": 10.0
 }
