@@ -295,7 +295,8 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     vel_mm = (vel[0] * k, vel[1] * k) if vel is not None else None
     # Setpoint: the trajectory's reference at the time this command acts (the prediction's time), as an
     # offset from the plate centre. The D term gets the velocity error, so a moving setpoint is not braked.
-    traj.step(now, ((raw_x - x_t) * k, (raw_y - y_t) * k), vel_mm, valid)
+    ball_r = cam.last_radius * k if (valid and getattr(cam, "last_radius", None)) else None
+    traj.step(now, ((raw_x - x_t) * k, (raw_y - y_t) * k), vel_mm, valid, ball_r)
     (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
     stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
     d_err = (vel_mm[0] - rvx, vel_mm[1] - rvy) if vel_mm is not None else None
@@ -410,8 +411,14 @@ def start_stream(port):
             return None
         big = cv2.resize(pf, None, fx=4, fy=4, interpolation=cv2.INTER_NEAREST)
         cv2.drawMarker(big, (x_t * 4, y_t * 4), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 24, 2)
-        if traj.state in ("settle", "countdown", "circle", "exit"):   # yellow: the circle to follow
-            R = traj.cfg["radius_mm"] / cam.mm_per_px
+        # white: the asked circle (diameter_mm in config/trajectory.json, 10 cm), always shown, labelled
+        D = traj.cfg["diameter_mm"]
+        rg = int(D / 2 / cam.mm_per_px * 4)
+        cv2.circle(big, (x_t * 4, y_t * 4), rg, (255, 255, 255), 2)
+        cv2.putText(big, f"{D / 10:.0f} cm", (x_t * 4 + int(rg * 0.71) + 6, y_t * 4 - int(rg * 0.71)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        if traj.state in ("settle", "countdown", "circle", "exit"):   # yellow: where the ball's centre should run
+            R = traj.target_r / cam.mm_per_px
             cv2.circle(big, (x_t * 4, y_t * 4), int(R * 4), (0, 255, 255), 1)
         ref = stream_state.get("ref")
         if ref:                                          # yellow dot: where the setpoint is now
@@ -463,7 +470,7 @@ def start_stream(port):
         elif msg:
             last = traj.lap_stats[-1] if traj.lap_stats else None
             if last and traj.state in ("circle", "exit", "center"):
-                msg += f"   last lap r={last[1]:.1f} mm rms={last[2]:.1f}"
+                msg += f"   last lap: edge circle {last[3] / 10:.1f} cm, rms {last[2]:.1f} mm"
             cv2.putText(big, msg, (10, big.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5)
             cv2.putText(big, msg, (10, big.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
         return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()

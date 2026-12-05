@@ -1,6 +1,7 @@
 {
   "mode": "center",
-  "radius_mm": 40.0,
+  "diameter_mm": 100.0,
+  "measure": "edge",
   "period_s": 4.0,
   "laps": 10,
   "direction": 1,
