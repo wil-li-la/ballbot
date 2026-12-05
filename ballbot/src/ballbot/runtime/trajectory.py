@@ -28,7 +28,7 @@ DEFAULTS = {"mode": "center", "diameter_mm": 100.0, "measure": "edge", "period_s
             "ramp_s": 3.0, "ff_gain": 1.0, "settle_mm": 5.0, "settle_speed_mm_s": 20.0, "settle_s": 1.5,
             "countdown_s": 3.0, "lost_abort_s": 0.6, "adapt": 0.4, "max_radius_mm": 55.0,
             "edge_margin_mm": 5.0, "min_outside": 0.9, "max_tries_factor": 2.0,
-            "control": "orbit", "kr": 12.0, "dr": 4.5, "kt": 2.0, "ki_r": 4.0, "ki_bias": 0.0001, "bias_max_deg": 2.0, "r_int_max": 60.0, "v_lpf_hz": 0.0}
+            "control": "orbit", "kr": 12.0, "dr": 4.5, "kt": 2.0, "ki_r": 4.0, "ki_bias": 0.0, "bias_max_deg": 2.0, "r_int_max": 60.0, "v_lpf_hz": 0.0}
 # control: "orbit" = path following (orbit_accel below: hold the radius and the speed along the circle, no
 # time-indexed point to chase); "track" = the moving setpoint + PID + feedforward + per-lap radius learning.
 # kr (1/s^2), dr (1/s): radial spring and damping; kt (1/s): speed loop; ki_r (1/s^3): integral of the radius
@@ -58,6 +58,7 @@ class Trajectory:
         self.lost_since = None
         self.laps_done = 0          # laps that met the standard
         self.tries = 0              # laps rolled
+        self.last_lap_centre = (0.0, 0.0)
         self._ang_prev = None
         self._ang_total = 0.0
         self._lap_xy = []           # ball offsets from the centre during the current lap, mm
@@ -290,6 +291,7 @@ class Trajectory:
             # distance from that centre. Move the setpoint circle by what was missed (adapt = fraction per lap).
             ox = sum(p[0] for p in xy) / len(xy)
             oy = sum(p[1] for p in xy) / len(xy)
+            self.last_lap_centre = (ox, oy)          # main.py's orbit control corrects its plate bias from this
             rb = sum(math.hypot(px - ox, py - oy) for px, py in xy) / len(xy)
             g = c["adapt"] if c["control"] == "track" else 0.0
             self._r_goal = min(max(self._r_goal + g * (self.target_r - rb), -15.0), 15.0)

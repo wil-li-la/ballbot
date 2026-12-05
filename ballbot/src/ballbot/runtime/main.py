@@ -343,7 +343,7 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         # integral: the ball sticks over about 1 deg of tilt, so that integral can rest anywhere in that band
         # (seen: -2.1 deg one run, +1.7 deg the next, against a measured plate error of 0.8 deg).
         st.update(active=True, bias=st.get("bias_learned", (0.0, 0.0)),
-                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0, vf=None)
+                  centre=(0.0, 0.0), u=st["u"], t=now, r_int=0.0, vf=None, lap_seen=traj.tries)
     dt = min(now - st["t"], 0.1)
     st["t"] = now
     if not valid or vel_mm is None:
@@ -384,6 +384,17 @@ def _orbit_command(now, px, py, vel_mm, valid, k):
         st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
         st["bias_learned"] = st["bias"]
     A = predictor["accel"]
+    # Per lap, like the "track" control's setpoint learning (which got 10 laps in run2): a constant tilt b moves
+    # the orbit's centre by about A*b/kr, so a lap whose circle sat at (ox, oy) asks for b -= adapt*kr*(ox, oy)/A.
+    if traj.tries != st.get("lap_seen", traj.tries) and traj.state == "circle":
+        ox, oy = traj.last_lap_centre
+        g = c["adapt"] * c["kr"] / A
+        bx, by = st["bias"][0] - g * ox, st["bias"][1] - g * oy
+        bmax = math.sin(math.radians(c["bias_max_deg"]))
+        n = math.hypot(bx, by)
+        st["bias"] = (bx * bmax / n, by * bmax / n) if n > bmax else (bx, by)
+        st["bias_learned"] = st["bias"]
+    st["lap_seen"] = traj.tries
     ux, uy = ax / A + st["bias"][0], ay / A + st["bias"][1]
     al = PID.alpha                                          # same output smoothing as the PID
     st["u"] = (al * ux + (1 - al) * st["u"][0], al * uy + (1 - al) * st["u"][1])
