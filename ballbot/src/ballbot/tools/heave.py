@@ -1,0 +1,99 @@
+"""Open-loop heave test: move the level plate straight up and down and log what the camera sees.
+
+    BALLBOT_HW=1 PYTHONPATH=src python -m ballbot.tools.heave [sweep|kick] [options]
+
+The camera sits on the base and looks up, so anything that rises looks smaller: the ring's radius
+measures the plate's height, the ball's radius measures the ball's height. Both are logged every frame
+to --out (CSV), with the commanded height, so the plate's real stroke and timing and the moment a
+ping-pong ball leaves the plate can be read off afterwards.
+
+  sweep  step the commanded height through --levels (cm), holding each --hold s: the static map
+         command height -> ring radius (which turns ring radius into mm of heave)
+  kick   --n times: command h0 + --dh, hold --up s, command h0, wait --period s from the kick's start.
+         Run it with the plate empty first (stroke, delay, rise time), then with the ball resting at the
+         centre (does it leave the plate?)
+
+The plate stays level throughout; nothing keeps the ball centred, so keep a hand near the plate.
+"""
+import argparse
+import math
+import time
+
+from ballbot.runtime.camera import Camera
+from ballbot.runtime.controller import RobotController
+from ballbot.runtime.robotKinematics import RobotKinematics
+
+H0 = 8.26                 # main.py's plate height, cm
+H_MIN, H_MAX = 7.5, 9.2   # stay well inside the kinematics' range (6.5-10.0 cm) and the servo clamps
+
+
+class Logger:
+    def __init__(self, cam, path):
+        self.cam = cam
+        self.f = open(path, "w", buffering=1)
+        self.f.write("t,h_cmd,plate_ok,plate_x,plate_y,plate_r,ball_ok,ball_x,ball_y,ball_r\n")
+        self.t0 = time.perf_counter()
+        self.h_cmd = H0
+
+    def frame(self):
+        cam = self.cam
+        x, y, ok = cam.coordinate(cam.take_picture())
+        p = cam.plate
+        pc = f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.3f}" if p is not None else "0,,,"
+        r = getattr(cam, "last_radius", None) if ok else None
+        bc = f"1,{x},{y},{r:.3f}" if r else "0,,,"
+        self.f.write(f"{time.perf_counter() - self.t0:.4f},{self.h_cmd:.3f},{pc},{bc}\n")
+
+    def run_for(self, s):
+        end = time.perf_counter() + s
+        while time.perf_counter() < end:
+            self.frame()
+
+
+def go(robot, log, h):
+    h = min(max(h, H_MIN), H_MAX)
+    robot.Goto_N_time_spherical(0.0, 0.0, h)
+    log.h_cmd = h
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=("sweep", "kick"))
+    ap.add_argument("--out", default="/tmp/heave.csv")
+    ap.add_argument("--levels", default="7.8,8.0,8.26,8.5,8.8,8.26", help="sweep: heights, cm")
+    ap.add_argument("--hold", type=float, default=1.0, help="sweep: s per level")
+    ap.add_argument("--h0", type=float, default=H0, help="kick: resting height, cm")
+    ap.add_argument("--dh", type=float, default=0.3, help="kick: rise, cm")
+    ap.add_argument("--up", type=float, default=0.06, help="kick: s at the top before coming back")
+    ap.add_argument("--period", type=float, default=1.0, help="kick: s between kicks")
+    ap.add_argument("--n", type=int, default=5, help="kick: number of kicks")
+    a = ap.parse_args()
+
+    cam = Camera()
+    robot = RobotController(RobotKinematics())
+    robot.arm()
+    log = Logger(cam, a.out)
+    try:
+        go(robot, log, a.h0 if a.mode == "kick" else H0)
+        log.run_for(1.5)                              # settle; baseline radii
+        if a.mode == "sweep":
+            for h in (float(v) for v in a.levels.split(",")):
+                go(robot, log, h)
+                log.run_for(a.hold)
+        else:
+            for i in range(a.n):
+                t = time.perf_counter()
+                go(robot, log, a.h0 + a.dh)
+                log.run_for(a.up)
+                go(robot, log, a.h0)
+                log.run_for(max(0.0, a.period - (time.perf_counter() - t)))
+        go(robot, log, H0)
+        log.run_for(1.0)
+    finally:
+        robot.disarm()
+        cam.terminate()
+        print(f"[heave] log: {a.out}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
