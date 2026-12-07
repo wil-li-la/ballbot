@@ -46,7 +46,8 @@ levelling. All of it works in simulation when the plate does what the model says
 
 ### Open questions for the user (asked, not answered)
 
-1. Power supply: are the three MG995 on one 6 V 2 A supply?
+1. Power supply: ANSWERED 2026-12-08: yes, one 6 V 2 A supply for all three MG995 (stall ~1.5-2.5 A
+   each, so it sags whenever all three push). Planned: 6 V >= 5 A (10 A better) + 1000-4700 uF across V+.
 2. With power on, push the plate up / down a few mm by hand: does it spring back or stay?
 3. Real link lengths of the new mechanism (the kinematics use the old 4.5 / 6.2 cm).
 4. Is the plate visibly level while it waits (live levelling commands ~6 deg at 7.4 cm)?
