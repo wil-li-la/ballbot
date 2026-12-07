@@ -25,6 +25,17 @@ later one holds (e.g. "the plate does not follow below 8.2 cm" was lost motion o
 | Plate level | ring centre against the calibration's centre | repeatable to +-4 px (+-1.4 deg) at best; whether "ring centred" is truly level is unverified |
 | Servo angles | none: MG995 has no feedback | only the commanded values are known |
 
+**Update 2026-12-08 (sense rework, supersedes the rows above on detection, frame rate and latency).**
+Replay of 9 recorded attempts (`tools/sensebench.py`) showed the shape detector's circle finder never
+missed a free ball; the losses came from gates switched by the bounce state (free ball seen 93 % in
+FLIGHT, 62 % in END, 41 % in WAIT) and the rate from detection taking 32-47 ms per 17.9 ms frame.
+Bounce now finds the ball by colour (allowed by the user for bounce only; `camera.py` "color": core/rim
+HSV blob, circle on the hull outline, no gates, no state), the loop is paced by the camera, and the
+viewer gets 15 fps. Measured on the rig: 56 frames/s (was 22-27), exposure -> servo 48/52 ms median/p90
+(was 98-111), detection 4-5 ms. The panel under `/live` shows ball x, y, height and per-frame latency,
+with seen %, dropouts and suspect detections (`sense.py`). Still open: 17 ms exposure (blur), radius at
+150 px frame height (height noise), the frame cutting the plate top and bottom, camera pipeline ~38 ms.
+
 ### Plan: assumed sound for now, not proven on the rig
 
 Wave locked to predicted impacts, flight time predicted half way between the last flight and the wave's
