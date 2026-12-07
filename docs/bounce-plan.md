@@ -138,6 +138,19 @@ against the time it was sent), empty plate.
   up; commanded travel 26 mm (7.0-9.6) so the servos do not slow near the ends; the no-lift test uses
   the plate's real travel. Simulation at 27 frames/s: the plate is at full speed at the second impact
   in 24 of 24 runs.
+- **Plate not level at the start, centre mark off the ring (00:30).** Three causes, all measured with
+  the ring: (1) the plate's rest attitude is not repeatable. Level-commanded and empty, its ring centre
+  was anywhere within 15 px from one start to the next, because each leg keeps ~5 mm of lost motion on
+  a reversal; the startup calibration takes the setpoint from that ring, so the centre mark moved with
+  it. Arriving from 1.5 cm below narrows it to +-4 px (+-1.4 deg), not to zero. (2) The plate leans
+  as it moves away from 8.26 cm, where the servo offsets were set: ~1.5 deg below, 3-5 deg above
+  (`tools/levelmap.py` -> `config/level_map.json`, added to every command, zero at 8.26). (3) Waiting
+  at 7.0 cm the ring was too big for the frame and its tracker gave up (and its radius gate was tied
+  to a calibration radius that itself varied 8 %).
+  Fix: while waiting with the plate empty, a loop tilts the plate until the ring's centre is on the
+  calibration's centre (`level_servo` in main.py); two restarts: ring centre within 0.4 px of the
+  setpoint. Open: the loop needed ~6 deg of commanded tilt at 7.4 cm; whether "ring centred" is truly
+  level has only the one check that a balanced ball had the ring at the same place (8.8 cm, 18:28).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
