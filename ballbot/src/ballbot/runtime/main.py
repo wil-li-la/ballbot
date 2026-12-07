@@ -742,8 +742,9 @@ signal.signal(signal.SIGINT, _request_shutdown)
 # Run
 # ----------------------------
 
-threading.Thread(target=capture, daemon=True).start()
-threading.Thread(target=process, daemon=True).start()
+_workers = [threading.Thread(target=capture, daemon=True), threading.Thread(target=process, daemon=True)]
+for _w in _workers:
+    _w.start()
 time.sleep(0.5)
 
 print("=" * 60)
@@ -827,7 +828,11 @@ except KeyboardInterrupt:
 
 finally:
     running = False
-    time.sleep(0.05)
+    # Let the capture and control loops finish their pass before the camera is stopped: stopping
+    # picamera2 while the capture thread waits inside a request hung the shutdown (2026-12-07: the
+    # process printed "Disarming servos" and never exited, so demo.sh could not restart it).
+    for _w in _workers:
+        _w.join(timeout=2.0)
     if not HEADLESS:
         try:
             cv2.destroyAllWindows()
