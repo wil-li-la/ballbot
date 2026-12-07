@@ -2,7 +2,7 @@
 
     python -m ballbot.tools.heave_fit sine.csv [--sweep sweep.csv] [--mm-per-px-ring X]
 
-For every stretch of the log driven at one frequency: the commanded sine (h_cmd against the row time t)
+For every stretch of the log driven at one frequency: the commanded sine (h_cmd against t_cmd, when it was sent)
 and the ring radius (against the frame's exposure time t_frame) are each fitted with a sinusoid at that
 frequency. Output per frequency: commanded amplitude, ring amplitude in px (and mm when the scale is
 known), phase lag and the equivalent delay, and the plate's peak speed.
@@ -22,7 +22,8 @@ def load(path):
     rows = list(csv.DictReader(open(path)))
     keep = [r for r in rows if r["plate_ok"] == "1" and r["plate_r"]]
     f = lambda k: np.array([float(r[k]) for r in keep])
-    return f("t"), f("t_frame"), f("h_cmd"), f("plate_r")
+    t = f("t_cmd") if "t_cmd" in keep[0] else f("t")
+    return t, f("t_frame"), f("h_cmd"), f("plate_r")
 
 
 def sinfit(t, y, freq):

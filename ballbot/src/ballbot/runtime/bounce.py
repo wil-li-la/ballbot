@@ -50,13 +50,19 @@ G = 9810.0  # mm/s^2
 
 DEFAULTS = {
     "drive": "sine",          # "sine" = open-loop sinusoidal heave, "kick" = event-timed kicks
-    "sine_h_mid": 8.26,       # cm; the levelled balance height, so no extra levelling offsets are needed
-    "sine_a_mm": 6.0,         # commanded amplitude (the plate's real amplitude at sine_f_hz is smaller)
-    "sine_f_hz": 5.0,         # one bounce per period: apex g / (8 f^2) = 49 mm, impact speed g / (2 f)
-    "sine_lag_deg": 0.0,      # the plate's phase lag behind the command at sine_f_hz (tools/heave sine + heave_fit)
+    # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
+    # command only above ~8.2 cm (below, it barely moves and not repeatably), so the sine sits at 8.8.
+    # Real / commanded amplitude 0.75, 0.60, 0.51, 0.39, 0.33 and lag 99, 123, 140, 155, 171 deg at
+    # 3, 4, 5, 6, 7 Hz, the same at 2.5 and 5 mm: the plate's peak speed is ~15 mm/s per mm commanded at
+    # any of these frequencies. A bounce needs u = (g / 2f) (1 - e) / (1 + e) from the plate, less at a
+    # higher frequency, hence 7 Hz (78 mm/s at e 0.8; 6 mm gives ~75-90).
+    "sine_h_mid": 8.8,        # cm
+    "sine_a_mm": 6.0,         # commanded amplitude (8.2-9.4 cm)
+    "sine_f_hz": 7.0,         # one bounce per period: apex g / (8 f^2) = 25 mm, impact speed g / (2 f)
+    "sine_lag_deg": 171.0,    # the plate's phase lag behind the command at sine_f_hz
     "sine_impact_phase_deg": 30.0,  # wanted phase of the PLATE's motion at the impact: 0 = rising through mid
                               # (fastest), 90 = top. Stable bouncing needs the plate rising and slowing: 0-90
-    "sine_gain": 0.67,        # plate's real amplitude / commanded amplitude at sine_f_hz (same measurement)
+    "sine_gain": 0.33,        # plate's real amplitude / commanded amplitude at sine_f_hz
     "sine_pll_gain": 0.0,     # share of the predicted phase error removed per impact by shifting the sine
                               # (the first impact removes all of it); 0 = pure open loop
     "lift_margin_mm": 6.0,    # an impact counts only if the ball rose this far above the plate's own travel
@@ -253,7 +259,7 @@ class Bouncer:
     def _plate_travel(self):
         """How far (mm) the plate itself can raise a ball that rides on it."""
         c = self.cfg
-        return 2.0 * c["sine_a_mm"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
+        return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
     def _learn_rest(self, r):
         """The image radius of the ball resting on the plate, from a steady second of it (WAIT). It depends

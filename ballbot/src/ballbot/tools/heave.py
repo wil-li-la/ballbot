@@ -31,16 +31,17 @@ from ballbot.runtime.controller import RobotController
 from ballbot.runtime.robotKinematics import RobotKinematics
 
 H0 = 8.26                 # main.py's plate height, cm
-H_MIN, H_MAX = 7.5, 9.2   # stay well inside the kinematics' range (6.5-10.0 cm) and the servo clamps
+H_MIN, H_MAX = 7.2, 9.4   # stay inside the kinematics' range (6.5-10.0 cm) and the servo clamps
 
 
 class Logger:
     def __init__(self, cam, path):
         self.cam = cam
         self.f = open(path, "w", buffering=1)
-        self.f.write("t,h_cmd,theta,phi,plate_ok,plate_x,plate_y,plate_r,ball_ok,ball_x,ball_y,ball_r,t_frame\n")
+        self.f.write("t,h_cmd,theta,phi,plate_ok,plate_x,plate_y,plate_r,ball_ok,ball_x,ball_y,ball_r,t_frame,t_cmd\n")
         self.t0 = time.perf_counter()
         self.h_cmd = H0
+        self.t_cmd = None                 # when h_cmd was sent, if known (sine); else the row's own time
         self.theta = self.phi = 0.0
 
     def frame(self):
@@ -51,9 +52,10 @@ class Logger:
         pc = f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.3f}" if p is not None else "0,,,"
         r = getattr(cam, "last_radius", None) if ok else None
         bc = f"1,{x},{y},{r:.3f}" if r else "0,,,"
-        # t = when the row was written (commands are on this clock); t_frame = when the frame was exposed
-        self.f.write(f"{time.perf_counter() - self.t0:.4f},{self.h_cmd:.3f},{self.theta:.3f},{self.phi:.1f},{pc},{bc},"
-                     f"{cam.last_sensor_t - self.t0:.4f}\n")
+        # t = when the row was written; t_frame = when the frame was exposed; t_cmd = when h_cmd was sent
+        now = time.perf_counter()
+        self.f.write(f"{now - self.t0:.4f},{self.h_cmd:.4f},{self.theta:.3f},{self.phi:.1f},{pc},{bc},"
+                     f"{cam.last_sensor_t - self.t0:.4f},{(self.t_cmd if self.t_cmd is not None else now) - self.t0:.4f}\n")
 
     def run_for(self, s):
         end = time.perf_counter() + s
@@ -92,7 +94,7 @@ def main():
     ap.add_argument("--out", default="/tmp/heave.csv")
     ap.add_argument("--levels", default="7.8,8.0,8.26,8.5,8.8,8.26", help="sweep: heights, cm")
     ap.add_argument("--hold", type=float, default=1.0, help="sweep: s per level")
-    ap.add_argument("--h0", type=float, default=H0, help="kick: resting height, cm")
+    ap.add_argument("--h0", type=float, default=H0, help="kick, sine: resting / middle height, cm")
     ap.add_argument("--dh", type=float, default=0.3, help="kick: rise, cm")
     ap.add_argument("--up", type=float, default=0.06, help="kick: s at the top before coming back")
     ap.add_argument("--period", type=float, default=1.0, help="kick: s between kicks")
@@ -104,7 +106,7 @@ def main():
     robot.arm()
     log = Logger(cam, a.out)
     try:
-        go(robot, log, a.h0 if a.mode == "kick" else H0)
+        go(robot, log, a.h0 if a.mode in ("kick", "sine") else H0)
         log.run_for(1.5)                              # settle; baseline radii
         if a.mode == "static":
             for i in range(a.dirs):
@@ -125,14 +127,14 @@ def main():
             # The command is sent from its own thread at ~200 Hz, so the sine the servos get does not
             # depend on the camera's frame rate; the camera loop only logs.
             import threading
-            cmd = {"f": 0.0, "t0": 0.0, "run": True, "h": H0}
+            cmd = {"f": 0.0, "t0": 0.0, "run": True, "sent": (time.perf_counter(), a.h0)}
 
             def drive():
                 while cmd["run"]:
                     t = time.perf_counter()
-                    h = H0 + (0.1 * a.a * math.sin(2 * math.pi * cmd["f"] * (t - cmd["t0"])) if cmd["f"] else 0.0)
+                    h = a.h0 + (0.1 * a.a * math.sin(2 * math.pi * cmd["f"] * (t - cmd["t0"])) if cmd["f"] else 0.0)
                     robot.Goto_N_time_spherical(0.0, 0.0, min(max(h, H_MIN), H_MAX))
-                    cmd["h"] = h
+                    cmd["sent"] = (t, h)
                     time.sleep(0.005)
 
             th = threading.Thread(target=drive, daemon=True)
@@ -142,10 +144,10 @@ def main():
                     cmd["t0"], cmd["f"] = time.perf_counter(), fq
                     end = time.perf_counter() + a.secs
                     while time.perf_counter() < end:
-                        log.h_cmd = cmd["h"]
+                        log.t_cmd, log.h_cmd = cmd["sent"]
                         log.frame()
                     cmd["f"] = 0.0
-                    log.h_cmd = H0
+                    log.t_cmd, log.h_cmd = None, a.h0
                     log.run_for(0.7)
             finally:
                 cmd["run"] = False

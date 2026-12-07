@@ -1,7 +1,48 @@
 # Task 3 plan: bounce a ping-pong ball 10 times in a row (while balancing)
 
-Status 2026-12-06: **paused until the plate is replaced.** The current acrylic plate is too thin: the
-ball does not bounce off it. Nothing below has been built except the heave test tool.
+Status 2026-12-07: new plate (5 mm acrylic) fitted; `BALLBOT_MODE=bounce` is built
+(`runtime/bounce.py`, `config/bounce.json`, `scripts/demo.sh bounce`). Default drive = open-loop sine;
+the first, event-timed kick drive is kept as `"drive": "kick"`. Not yet achieved: sustained bouncing.
+The sections below "What was measured (2026-12-06)" are the original plan for the old plate.
+
+## What was measured on the new plate (2026-12-07)
+
+Tools: `tools/heave.py sine` + `tools/heave_fit.py` (ring radius against the frame's sensor time, command
+against the time it was sent), empty plate.
+
+- **The plate follows the height command only above ~8.2 cm.** Static ring radius (px): 95.6, 95.3, 95.3
+  at 7.36, 7.66, 7.96 cm, then 94.3, 92.6, 91.3, 90.0 at 8.26, 8.56, 8.86, 9.16 cm (-4.7 px per commanded
+  cm, both ring edges agree). Below 8.2 cm it barely moves in one run and moves 4-6 px in another
+  (ring 98.8 at 7.66 cm, 100.5 at 6.8 cm in earlier runs). Cause not found (needs eyes on the rig: is
+  the plate or a linkage resting on something?). This is why kicks from `h_base` 6.8 had a stroke that
+  varied from -5 to -17 px.
+- **Sine response at 8.8 cm** (5 mm commanded; the same ratios at 2.5 mm, so it is linear):
+
+  | f (Hz) | real / commanded amplitude | lag (deg) | lag as delay (ms) | peak plate speed (mm/s) |
+  |---|---|---|---|---|
+  | 3 | 0.75 | 99 | 92 | 70 |
+  | 4 | 0.60 | 123 | 85 | 75 |
+  | 5 | 0.51 | 140 | 78 | 79 |
+  | 6 | 0.39 | 155 | 72 | 74 |
+  | 7 | 0.33 | 171 | 68 | 73 |
+
+  mm here = ring px / 4.7 px per commanded cm. If the servos move less than commanded (270-degree
+  mapping on 180-degree servos would make it x0.67), real mm are smaller by that factor.
+  So the plate gives ~15 mm/s of peak speed per mm of commanded amplitude at any of these frequencies,
+  and the usable amplitude at 8.8 cm is 6 mm (8.2-9.4 cm): **~75-90 mm/s at most.**
+- **e ~ 0.8** (not measured with a ruler): a ping-pong ball on a rigid block gives ~0.9 (ITTF: 30 cm ->
+  24-26 cm); the ~100 g plate on its linkage recoils; one logged drop rebounded 49 mm from 74 mm (0.81).
+- **Energy budget.** The plate must add u = (g / 2f) (1 - e) / (1 + e) per bounce: 136, 109, 91, 78,
+  68 mm/s at 4, 5, 6, 7, 8 Hz for e = 0.8. Against ~75-90 mm/s available this only closes at 7 Hz and
+  above (apex g / 8f^2 = 25 mm at 7 Hz), with no margin. More margin needs a faster plate (servo supply
+  >= 5 A, faster servos), a higher e (stiffer plate support), or a working lower half of the stroke.
+- **Timing.** Sensor exposure -> servo command ~80 ms (camera + ISP 42, wait 7, detection 22-36, control
+  3); detection is 22-25 ms while tracking and 28-36 ms when searching the whole frame. Bounce logic now
+  uses the frame's sensor time for everything measured.
+- **Counting.** The 17:48 run logged 7 bounces; ~2 were real, the rest was the ball riding the heaving
+  plate and the hand picking it up. An impact now needs a real flight (seen higher than the plate's own
+  travel since the last impact).
+- The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
 

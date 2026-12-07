@@ -45,7 +45,7 @@ Start it with the plate empty and put the ball on after `[AUTOCAL] applied ...`.
 **Status (2026-12-05):**
 - Measured: the ball holds at ~2 mm from centre with residual motion ~0.4 mm.
 - Inferred: the last ~2 mm is within the ball's static friction (≲1 deg tilt does not move it), and a stronger integral term then stick-slips the ball off the plate, so `ki` stays small.
-- Next goals: 10 laps on a 5 cm circle (done, PRs #8/#10), then 10 bounces: plan in [docs/bounce-plan.md](docs/bounce-plan.md), paused until the plate is replaced.
+- Next goals: 10 laps on a 5 cm circle (done, PRs #8/#10), then 10 bounces: `scripts/demo.sh bounce` (open-loop sine heave, `config/bounce.json`); status and the plate measurements are in [docs/bounce-plan.md](docs/bounce-plan.md). Not yet sustained.
 - Camera-only live view (no servos): `PYTHONPATH=src python3 -m ballbot.tools.liveview`.
 
 # Ballbot – Ball Balancing Robot (Rev 9)
