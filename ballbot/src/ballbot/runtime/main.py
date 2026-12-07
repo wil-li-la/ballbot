@@ -353,6 +353,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                          if bouncer.state == "WAIT" else None)
         ux, uy, h = bouncer.step(now, valid, raw_x, raw_y, getattr(cam, "last_radius", None) if valid else None,
                                  k, (x_t, y_t), (ux, uy), t_meas=t_frame)
+        cam.set_flight(bouncer.state in ("READY", "FLIGHT"))
         balancing = (bouncer.state in ("WAIT", "END") and bouncer.z is not None
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
         if not balancing:

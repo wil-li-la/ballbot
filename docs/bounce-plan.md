@@ -42,6 +42,18 @@ against the time it was sent), empty plate.
 - **Counting.** The 17:48 run logged 7 bounces; ~2 were real, the rest was the ball riding the heaving
   plate and the hand picking it up. An impact now needs a real flight (seen higher than the plate's own
   travel since the last impact).
+- **First drops on the sine (18:25, 7 Hz, 6 mm).** Two attempts, recorded frames replayed offline
+  (`f1`, `f2`). (1) A 0.30 s flight between two impacts = apex 110 mm, read as 71 mm: the height scale
+  `D_mm` is ~93, not 60, and e ~ 0.84 (rebound 71 from 100 in the same scale). (2) The circle finder
+  returned the ball in every frame, impacts and blur included (arc support 0.92-1.0); the ball was lost by
+  the tracker's gates, sized for a rolling ball: 15 of 33 flight frames valid. With flight gates (wide
+  gate around the last measurement, no radius continuity, support >= 0.8, quick re-confirm) the same
+  frames give 30 of 33. (3) After the bounces died the ball rolled off at ~100 mm/s^2: the plate is ~0.8
+  deg off level at 8.8 cm; the level tilt is now learnt while the ball is balanced and added in flight.
+  (4) Frames are 18 or 36 ms apart: detection (22 ms) is slower than the camera (18 ms), so about every
+  second frame is skipped. (5) The frame is 150 px tall and the plate ring is taller: a ball near the
+  top or bottom edge of the plate leaves the picture.
+- Settings after that: sine 9.0 cm, 8 mm, 5 Hz (needs 85 mm/s at e 0.84; ~120 available).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

@@ -56,40 +56,42 @@ DEFAULTS = {
     # 3, 4, 5, 6, 7 Hz, the same at 2.5 and 5 mm: the plate's peak speed is ~15 mm/s per mm commanded at
     # any of these frequencies. A bounce needs u = (g / 2f) (1 - e) / (1 + e) from the plate, less at a
     # higher frequency, hence 7 Hz (78 mm/s at e 0.8; 6 mm gives ~75-90).
-    "sine_h_mid": 8.8,        # cm
-    "sine_a_mm": 6.0,         # commanded amplitude (8.2-9.4 cm)
-    "sine_f_hz": 7.0,         # one bounce per period: apex g / (8 f^2) = 25 mm, impact speed g / (2 f)
-    "sine_lag_deg": 171.0,    # the plate's phase lag behind the command at sine_f_hz
+    # 2026-12-07 after the first drops: e ~0.84 (rebound 71 from 100, same scale), so 5 Hz needs 85 mm/s;
+    # 8 mm around 9.0 cm (8.2-9.8) gives ~120. Lower frequency = longer flights = more frames per bounce.
+    "sine_h_mid": 9.0,        # cm
+    "sine_a_mm": 8.0,         # commanded amplitude
+    "sine_f_hz": 5.0,         # one bounce per period: apex g / (8 f^2) = 49 mm, impact speed g / (2 f)
+    "sine_lag_deg": None,     # the plate's phase lag behind the command at sine_f_hz; None = from SINE_RESPONSE
     "sine_impact_phase_deg": 30.0,  # wanted phase of the PLATE's motion at the impact: 0 = rising through mid
                               # (fastest), 90 = top. Stable bouncing needs the plate rising and slowing: 0-90
-    "sine_gain": 0.33,        # plate's real amplitude / commanded amplitude at sine_f_hz
+    "sine_gain": None,        # plate's real amplitude / commanded amplitude at sine_f_hz; None = from SINE_RESPONSE
     "sine_pll_gain": 0.0,     # share of the predicted phase error removed per impact by shifting the sine
                               # (the first impact removes all of it); 0 = pure open loop
-    "lift_margin_mm": 6.0,    # an impact counts only if the ball rose this far above the plate's own travel
+    "lift_margin_mm": 9.0,    # an impact counts only if the ball rose this far above the plate's own travel
     "h_rest": 8.26,           # levelled balance height (calibration.json)
     "h_base": 6.8,            # plate height between kicks, cm
     "h_top": 9.5,             # kick top, cm (max tilt there 5.5 deg; 1.4 deg at 10 cm)
     "lead_s": 0.23,           # command -> fastest upward plate motion
     "up_s": 0.15,             # how long h_top is commanded
-    "e": 0.8,                 # ping-pong ball on a 5 mm acrylic plate: ~0.9 on a rigid block (ITTF: 30 cm ->
-                              # 24-26 cm), less the recoil of the ~100 g plate and its linkage; a drop on
-                              # this plate rebounded 49 mm from 74 mm (0.81)
+    "e": 0.84,                # ping-pong ball on a 5 mm acrylic plate: ~0.9 on a rigid block (ITTF: 30 cm ->
+                              # 24-26 cm), less the recoil of the ~100 g plate and its linkage; drops on
+                              # this plate rebounded 49 from 74 (0.81) and 71 from 100 (0.84)
     "u_kick_mm_s": 300.0,     # plate speed at a well-timed kick (0.15-0.45 m/s measured)
     "target_apex_mm": 120.0,  # wanted bounce height (ball bottom above the plate)
-    "D_mm": 60.0,             # camera -> centre of the ball resting on the plate at h_base, set so that the
-                              # held ball (r ~9.5 px) reads ~85 mm, the user's 70-100 mm
+    "D_mm": 93.0,             # camera -> centre of the resting ball in z = D (r_rest / r - 1). From a flight
+                              # time: 0.30 s between two impacts = apex 110 mm, which read 71 mm with D 60
     "r_rest_px": 23.1,        # image radius of the ball resting on the plate at h_base
     "optical_center_px": [133.5, 75.0],
     "ready_frames": 15,       # frames the held ball is seen steadily before "OK - release"
-    "hand_z_mm": [65.0, 110.0],  # the ball held in the fingertips is this high (user: ~70-100 mm); with
-                              # D 60 that is r 8.3-11.0 px (measured 8.6-11.9; a fist reads 12-16)
+    "hand_z_mm": [85.0, 175.0],  # the ball held in the fingertips is this high: image radius 7.3-11 px
+                              # (measured 7.8-11.9; a fist reads 12-16)
     "ready_min_mm": 30.0,     # "in the air" = this high
     "drop_v_mm_s": 400.0,     # falling faster than this (6-frame slope) = released
     "drop_dz_mm": 40.0,       # ... and this far below where it was held (z noise ~ +-10 mm at 15 cm)
     "min_impact_v_mm_s": 300.0,  # an impact needs this landing speed (= 4.6 mm drop)
     "drop_height_mm": 150.0,  # assumed first fall when too little of it was seen
-    "impact_rise_mm": 6.0,    # z must rise this much above its minimum to call an impact
-    "impact_max_mm": 25.0,    # ... and the minimum must be this low
+    "impact_rise_mm": 9.0,    # z must rise this much above its minimum to call an impact
+    "impact_max_mm": 38.0,    # ... and the minimum must be this low
     "min_flight_s": 0.08,
     "late_ok_s": 0.06,        # still kick when this late
     "tilt_k": 0.5,            # fraction of the landing error removed per bounce
@@ -99,6 +101,22 @@ DEFAULTS = {
     "end_s": 2.0,
     "base_level": [3.5, 0.5, -4.2],  # servo offsets learnt at h_base 6.8 (kick.py, 2026-12-07)
 }
+
+
+# The plate's measured heave response (docs/bounce-plan.md): f Hz -> (real / commanded amplitude, lag deg)
+SINE_RESPONSE = ((3.0, 0.75, 99.0), (4.0, 0.60, 123.0), (5.0, 0.51, 140.0), (6.0, 0.39, 155.0), (7.0, 0.33, 171.0))
+
+
+def sine_response(f):
+    """(gain, lag_deg) at f Hz, interpolated in the measured table (held at its ends)."""
+    t = SINE_RESPONSE
+    if f <= t[0][0]:
+        return t[0][1], t[0][2]
+    for (f0, g0, l0), (f1, g1, l1) in zip(t, t[1:]):
+        if f <= f1:
+            k = (f - f0) / (f1 - f0)
+            return g0 + k * (g1 - g0), l0 + k * (l1 - l0)
+    return t[-1][1], t[-1][2]
 
 
 def _fit_flight(samples):
@@ -178,6 +196,8 @@ class Bouncer:
         self.r_rest = self.cfg["r_rest_px"]   # learnt while the ball rests on the plate (WAIT)
         self._r_cfg = self.cfg["r_rest_px"]
         self._rest_r = deque(maxlen=30)
+        self._rest_u = deque(maxlen=30)
+        self.level_u = (0.0, 0.0)             # tilt (sin, image axes) that holds a resting ball still at this height
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
         self.steer_until = None
@@ -200,6 +220,11 @@ class Bouncer:
         except (OSError, ValueError) as e:
             print(f"[BOUNCE] {self.path} not applied: {e}", flush=True)
             return
+        g, lag = sine_response(cfg["sine_f_hz"])
+        if cfg["sine_gain"] is None:
+            cfg["sine_gain"] = g
+        if cfg["sine_lag_deg"] is None:
+            cfg["sine_lag_deg"] = lag
         if hasattr(self, "_r_cfg") and cfg["r_rest_px"] != self._r_cfg:
             self.r_rest = self._r_cfg = cfg["r_rest_px"]       # edited in the file: drop the learnt value
         self.cfg = cfg
@@ -260,6 +285,20 @@ class Bouncer:
         """How far (mm) the plate itself can raise a ball that rides on it."""
         c = self.cfg
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
+
+    def _learn_level(self, pid_cmd, xm, ym):
+        """The balance PID's mean command while it holds the ball near the centre is the tilt that levels
+        the plate at this height (the servo offsets were set at 8.26 cm; a recorded ball rolled off at
+        ~0.8 deg at 8.8 cm). It is added to every command while the ball is in the air."""
+        if math.hypot(xm, ym) > 12.0:
+            self._rest_u.clear()
+            return
+        self._rest_u.append(pid_cmd)
+        if len(self._rest_u) == self._rest_u.maxlen:
+            mx = sum(u[0] for u in self._rest_u) / len(self._rest_u)
+            my = sum(u[1] for u in self._rest_u) / len(self._rest_u)
+            self.level_u = (0.7 * self.level_u[0] + 0.3 * mx, 0.7 * self.level_u[1] + 0.3 * my)
+            self._rest_u.clear()
 
     def _learn_rest(self, r):
         """The image radius of the ball resting on the plate, from a steady second of it (WAIT). It depends
@@ -354,6 +393,7 @@ class Bouncer:
                 self.message = "ball on the plate: balancing. Pick it up to start"
                 self._ready_n = 0
                 self._learn_rest(r)
+                self._learn_level(pid_cmd, xm, ym)
             elif z is not None and c["hand_z_mm"][0] <= z <= c["hand_z_mm"][1]:
                 # the ball held in the fingertips (~15 cm up): a circle of that size, seen steadily
                 self._ready_n += 1
@@ -500,6 +540,8 @@ class Bouncer:
                 self._set("WAIT", now)
                 self._ready_n = 0
 
+        if self.state in ("READY", "FLIGHT"):
+            ux, uy = ux + self.level_u[0], uy + self.level_u[1]
         self.h = h
         self._log(now, valid, x, y, r, z, ux, uy)
         return ux, uy, h

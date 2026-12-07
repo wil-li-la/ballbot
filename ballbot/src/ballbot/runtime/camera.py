@@ -149,6 +149,9 @@ class Camera:
         self.r_tol_px, self.r_tol_rel, self.r_pred_slope = 2.5, 0.25, False
         self._trk_rh = deque(maxlen=4)   # (t, r) of the track's last measurements, for _radius_pred
         self.acquire_r = None            # [(min, max), ...] px radii allowed to start a track; None = any
+        self._roll = None                # the rolling-ball gates, kept while the flight profile is on
+        self._last_meas_xy = None        # the track's last accepted measurement (px)
+        self.track_min_support = 0.0     # extra arc support a detection needs to continue a track
         self._confirm = 0
         # A track stays reported only while the ball keeps being seen: of the last hit_window frames at
         # least min_hits must have a detection. A real ball is found in nearly every frame; a fragment of
@@ -216,6 +219,30 @@ class Camera:
         self.picam2.close()
         cv2.destroyAllWindows()
 
+    def set_flight(self, on):
+        """Gates for a ball in the air (bounce mode) instead of one rolling on the plate.
+
+        Recorded drops (2026-12-07) showed the circle finder returns the ball in every frame, impacts and
+        motion blur included, with arc support 0.92-1.0; the ball was lost by the gates, which are sized
+        for rolling: between two frames a falling ball's image radius grows up to ~40 % (allowed: 25 %),
+        a bounce changes its direction and moves it 15 px (gate: 10 px), and after one miss the
+        constant-velocity prediction coasts away. In flight: a wide gate around the last measurement,
+        no radius continuity, and a detection must instead be a clean circle (support >= 0.8), which a
+        hand's arcs mostly are not (0.65-0.85)."""
+        if on == (self._roll is not None):
+            return
+        if on:
+            self._roll = (self.gate_px, self.search_margin_px, self.kf_accel_std, self.track_min_support,
+                          self.confirm_frames, self.min_hits)
+            self.gate_px, self.search_margin_px = 3.0 * self.gate_px, 3.0 * self.search_margin_px
+            self.kf_accel_std *= 6.0
+            # 2 clean circles in a row are a ball; "6 of the last 10 frames" would take 0.2 s to get back
+            self.track_min_support, self.confirm_frames, self.min_hits = 0.8, 2, 2
+        else:
+            (self.gate_px, self.search_margin_px, self.kf_accel_std, self.track_min_support,
+             self.confirm_frames, self.min_hits) = self._roll
+            self._roll = None
+
     def coordinate(self, image, t=None):
         """t = when the frame was exposed (last_sensor_t, perf_counter seconds). The tracker's filter runs
         on that time, so its velocity does not depend on how long each frame waited to be processed."""
@@ -245,10 +272,18 @@ class Camera:
         now = self.frame_t
         h, w = image.shape[:2]
         pred = self._kf_predict(now)
+        flight = self._roll is not None
+        # Where to look and what to compare with. Rolling: the filter's prediction. In flight: the last
+        # place the ball was actually seen, because a constant-velocity prediction is wrong at every
+        # bounce (the ball reverses) and, after one missed frame, coasts away from a ball that is still
+        # there (recorded: perfect circles 20-90 px from a prediction that had left the frame).
+        ref = pred
+        if flight and pred is not None and self._last_meas_xy is not None:
+            ref = self._last_meas_xy
         x0, y0, x1, y1 = 0, 0, w, h
         if pred is not None:
             half = int(1.5 * self._r_est() + self.search_margin_px)
-            px, py = int(pred[0]), int(pred[1])
+            px, py = int(ref[0]), int(ref[1])
             x0, y0 = max(0, px - half), max(0, py - half)
             x1, y1 = min(w, px + half), min(h, py + half)
             if x1 - x0 < 2 * self.ball_min_r or y1 - y0 < 2 * self.ball_min_r:
@@ -260,6 +295,10 @@ class Camera:
         best = None
         r_pred = self._radius_pred(now) if self.radius_ref == "last" and pred is not None else None
         r_med = None if r_pred is not None else self._radius_ref()
+        if flight:
+            # no radius continuity in flight: the radius changes by up to 40 % per frame and, after a
+            # missed frame or two, bears no relation to the last one. Arc support does the rejecting.
+            r_pred = r_med = None
         best_cost = None
         for support, cx, cy, r in scored:                      # best support first
             if r_pred is not None:
@@ -273,8 +312,8 @@ class Camera:
             if math.hypot(cx - self.roi_center[0], cy - self.roi_center[1]) + r > self.roi_radius + 2:
                 continue                                       # not wholly on the plate
             if pred is not None:
-                dpos = math.hypot(cx - pred[0], cy - pred[1])
-                if dpos > self.gate_px:
+                dpos = math.hypot(cx - ref[0], cy - ref[1])
+                if dpos > self.gate_px or support < self.track_min_support:
                     continue
                 # several circles can pass (the ball and an arc of the hand next to it): take the one that
                 # best continues the track, not simply the one with the most edge support
@@ -293,6 +332,7 @@ class Camera:
             break
 
         if pred is None:                                       # no track: start afresh
+            self._last_meas_xy = None
             self._hits.clear()
             self._established = False
             self._trk_rh.clear()
@@ -303,6 +343,7 @@ class Camera:
                 self._established = False
             return self._report(None, "shape")
         self._kf_update(best[0], best[1], now)
+        self._last_meas_xy = (float(best[0]), float(best[1]))
         self._trk_r = float(best[2])
         self._trk_rh.append((now, float(best[2])))
         # a real ball is seen again and again where the filter expects it; a flicker is not.
