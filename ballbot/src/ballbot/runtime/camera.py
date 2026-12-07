@@ -216,7 +216,10 @@ class Camera:
         self.picam2.close()
         cv2.destroyAllWindows()
 
-    def coordinate(self, image):
+    def coordinate(self, image, t=None):
+        """t = when the frame was exposed (last_sensor_t, perf_counter seconds). The tracker's filter runs
+        on that time, so its velocity does not depend on how long each frame waited to be processed."""
+        self.frame_t = time.perf_counter() if t is None else t
         if self.plate is not None:
             self.plate.update(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
         if self.detector == "shape":
@@ -239,7 +242,7 @@ class Camera:
     #      usual size; the Kalman update then gives a smoothed position and a velocity estimate
     # ------------------------------------------------------------------
     def coordinate_shape(self, image):
-        now = time.perf_counter()
+        now = self.frame_t
         h, w = image.shape[:2]
         pred = self._kf_predict(now)
         x0, y0, x1, y1 = 0, 0, w, h

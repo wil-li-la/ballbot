@@ -274,7 +274,7 @@ def level_deviation(theta, phi, h):
 trace_file = None
 if os.environ.get("BALLBOT_TRACE"):
     trace_file = open(os.environ["BALLBOT_TRACE"], "w", buffering=1)
-    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r,h,ball_r\n")
+    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r,h,ball_r,t_frame\n")
 
 
 def plate_cols():
@@ -316,9 +316,11 @@ def predict(x, y, vel, now):
     return (x + vx * tau + A * dpx, y + vy * tau + A * dpy), (vx + A * dvx, vy + A * dvy)
 
 
-def update_robot_pos(x_t, y_t, x, y, valid):
+def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     raw_x, raw_y = x, y
     now = time.perf_counter()
+    if t_frame is None:
+        t_frame = now
     vel = cam.ball_velocity if (valid and hasattr(cam, "ball_velocity")) else None   # Kalman velocity, px/s
     if vel is not None:
         (x, y), vel = predict(x, y, vel, now)
@@ -346,11 +348,11 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     if bouncer is not None:
         # while detecting, only a circle the size of the held ball may start a track
         # (or of the ball resting on the plate, so it can still be balanced)
-        rr = bouncer.cfg["r_rest_px"]
+        rr = bouncer.r_rest
         cam.acquire_r = ([bouncer.hand_r_range(), (0.85 * rr, 1.2 * rr)]
                          if bouncer.state == "WAIT" else None)
         ux, uy, h = bouncer.step(now, valid, raw_x, raw_y, getattr(cam, "last_radius", None) if valid else None,
-                                 k, (x_t, y_t), (ux, uy))
+                                 k, (x_t, y_t), (ux, uy), t_meas=t_frame)
         balancing = (bouncer.state in ("WAIT", "END") and bouncer.z is not None
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
         if not balancing:
@@ -374,7 +376,7 @@ def update_robot_pos(x_t, y_t, x, y, valid):
         v = vel or (0.0, 0.0)
         trace_file.write(f"{time.perf_counter():.4f},{int(valid)},{raw_x},{raw_y},{x:.2f},{y:.2f},"
                          f"{v[0]:.1f},{v[1]:.1f},{theta:.3f},{phi:.1f},{plate_cols()},{h:.2f},"
-                         f"{(getattr(cam, 'last_radius', None) or 0) if valid else 0:.2f}\n")
+                         f"{(getattr(cam, 'last_radius', None) or 0) if valid else 0:.2f},{t_frame:.4f}\n")
     stream_state.update(valid=valid, theta=theta, phi=phi)
     robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
     robot.Goto_N_time_spherical(theta, phi, h)
@@ -523,14 +525,14 @@ def process():
         lat.mark(t_sensor, t_got, loop_start)
 
         # Vision
-        x, y, valid = cam.coordinate(frame_copy)
+        x, y, valid = cam.coordinate(frame_copy, t_sensor)
         t_det = time.perf_counter()
         live_publish(frame_copy, x, y, valid, t_sensor)
         if count % 25 == 0:
             traj.read_config()         # config/trajectory.json edits (a stat call; the file is read on change)
 
         # Control
-        update_robot_pos(x_t, y_t, x, y, valid)
+        update_robot_pos(x_t, y_t, x, y, valid, t_sensor)
         lat.done(t_det, time.perf_counter())
         if bouncer is not None:
             _record_bounce_frame(frame_copy, x, y, valid)
