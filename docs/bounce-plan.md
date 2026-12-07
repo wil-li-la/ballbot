@@ -1,6 +1,30 @@
 # Task 3 plan: bounce a ping-pong ball 10 times in a row (while balancing)
 
-## State at the pause (2026-12-08 ~01:15)
+## State at the end of the 2026-12-08 session (read this first)
+
+Scope of the session: sense and plan only; act (the plate's real response) is to be measured next.
+Not achieved: 10 bounces (real attempts today: 4-5, with the old `ramp` drive). Running on the Pi:
+`scripts/demo.sh bounce`, branch `bounce-plan`, drive `push`. Dashboard: `http://<pi>:8001/`.
+
+| Part | State | Evidence |
+|---|---|---|
+| Sense | Bounce finds the ball by colour (user allowed colour for bounce only). 53-56 frames/s, exposure -> servo command 50/57 ms median/p90 (was 22-27 frames/s, 98/111 ms) | `[LAT]` lines on the rig; replay of 9 recorded attempts with `tools/sensebench.py` |
+| Plan | Drive `push`: every frame predicts the next two contacts; one latched UP `push_lead_s` (0.17 s) ahead and one DOWN per contact, from the second contact on | Offline replay of three real attempts: 11 of 11 contacts pushed, UP 143-194 ms ahead, prediction error median 20 ms (ramp: 44). NOT yet tried with a ball |
+| Act | Not touched. Measured in passing: from rest the plate first moves 115-135 ms after an UP command and reached 45-67 mm/s over 5-10 mm; a 0.25-0.29 s bounce needs 100-118 mm/s | ring radius against the command, three attempts |
+
+Open, in order:
+1. Act: measure the plate's response (step and sine, empty plate, `tools/heave.py`); the sine table
+   in `bounce.py` predates the 180-degree servo fix. It decides which flight time the plate can sustain
+   (needed speed = g T (1 - e) / (2 (1 + e))) and the real `push_lead_s` / `push_dead_s`.
+2. Plan: first real attempts with `push`; read the push table on the dashboard (UP lead, when the
+   plate really moved, its speed at the contact, verdict per contact).
+3. Sense leftovers: 29 % of frames skipped while in FLIGHT (4 % while waiting), cause not found;
+   height scale `D_mm` ~10 % low since the colour radius (free-fall fits read g = 8100-9100);
+   17 ms exposure; the frame cuts the plate's top and bottom.
+4. Balance and circle have not been re-run since the servo-range fix, the levelling changes and the
+   camera-paced loop.
+
+## State at the earlier pause (2026-12-08 ~01:15, before the sense and plan rework)
 
 Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run
 since the servo-range fix and the levelling changes of this session; re-verify them before anything else.
