@@ -220,7 +220,7 @@ mask_windows_open = False
 # It needs an empty plate; with a ball on it only the setpoint and scale are measured.
 if os.environ.get("BALLBOT_AUTOCAL", "1") == "1":
     print("[AUTOCAL] measuring the plate ring (keep the plate empty, ~6 s)", flush=True)
-    autocal.run(cam, robot, latency, log=lambda m: print(m, flush=True))
+    _acal = autocal.run(cam, robot, latency, log=lambda m: print(m, flush=True))
 
 # State
 x, y = cam.center
@@ -229,7 +229,9 @@ x_t, y_t = cam.center   # plate centre in the camera frame
 # calibration measured, by tilting. The plate's rest attitude is not repeatable (lost motion in each
 # leg: level-commanded, its ring centre landed anywhere within +-4 px = +-1.4 deg from one start to the
 # next even when always arriving from below, and 15 px without that), so no stored offset can level it.
-LEVEL_REF = ((cam.plate.cx, cam.plate.cy) if (cam.plate is not None and cam.plate.valid) else tuple(cam.center))
+# (the rest centre the calibration measured, not the tracker's last fit: that one is from the tilt probe)
+LEVEL_REF = tuple(globals().get("_acal", {}).get("rest_center_px") or cam.center)
+print(f"[LEVEL] live levelling holds the ring centre at {LEVEL_REF}", flush=True)
 LEVEL_PX_PER_UNIT = 165.0   # ring centre px per unit sin(tilt): 154-172 measured by the startup calibration
 level_live = [0.0, 0.0]
 
