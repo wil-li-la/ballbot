@@ -111,6 +111,17 @@ class Camera:
         self.rotation_deg = float(geo.get("rotation_deg", 180.0))
         # The ring's inner edge, tracked every frame (see plate.py): where the plate really is in the image
         self.plate = PlateTracker(self.center, self.roi_radius) if "plate_radius_mm" in geo else None
+        # Plate-frame measurement. On this 3-RRS build the plate shifts sideways when it tilts (~1 mm per deg,
+        # ~0.2 s after the command), and the ball rides along, so in the camera's (base) frame a tilt looks like
+        # the ball moving. Fed back, that path made the loop ring at ~3.5 Hz on circle runs. plate_comp scales the
+        # ring's shift from its level position (plate_ref) into the shift of the plate itself: an object fixed on
+        # the plate moved 0.76-0.82 x the ring's shift (coin test 2026-12-06; the ring sits at the rim and its fit
+        # overstates the shift). The ball is measured as image position - plate_comp * ring shift, before the
+        # Kalman filter, so its velocity is relative to the plate too. 0 = off (camera frame).
+        self.plate_comp = 0.0
+        c = geo.get("plate_center_px", self.center)
+        self.plate_ref = (float(c[0]), float(c[1]))
+        self.plate_shift = (0.0, 0.0)
         self.max_jump_px = px(13.8)      # per frame at ~50 Hz
         self.track_timeout_s = 0.3
         self._last_valid_t = 0.0
@@ -193,6 +204,11 @@ class Camera:
     def coordinate(self, image):
         if self.plate is not None:
             self.plate.update(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+            if self.plate.valid:      # a frame without a ring fit keeps the last shift
+                k = self.plate_comp
+                self.plate_shift = (k * (self.plate.cx - self.plate_ref[0]), k * (self.plate.cy - self.plate_ref[1]))
+        if self.plate is None or self.plate_comp == 0.0:
+            self.plate_shift = (0.0, 0.0)
         if self.detector == "shape":
             return self.coordinate_shape(image)
         if self.detector == "hough":
@@ -215,7 +231,10 @@ class Camera:
     def coordinate_shape(self, image):
         now = time.perf_counter()
         h, w = image.shape[:2]
-        pred = self._kf_predict(now)
+        sx, sy = self.plate_shift
+        pred = self._kf_predict(now)                           # plate frame
+        if pred is not None:
+            pred = (pred[0] + sx, pred[1] + sy)                # where to look in this image
         x0, y0, x1, y1 = 0, 0, w, h
         if pred is not None:
             half = int(1.5 * self._r_est() + self.search_margin_px)
@@ -254,7 +273,7 @@ class Camera:
             if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
                 self._established = False
             return self._report(None, "shape")
-        self._kf_update(best[0], best[1], now)
+        self._kf_update(best[0] - sx, best[1] - sy, now)
         # a real ball is seen again and again where the filter expects it; a flicker is not.
         # Report the track only after confirm_frames consecutive detections, and only while it keeps
         # being seen (min_hits of the last hit_window frames).

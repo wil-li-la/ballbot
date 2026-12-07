@@ -96,7 +96,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # (see predict()). plant_accel_mm_s2 = ball acceleration per unit sin(tilt) as measured on this rig (well below
 # g*5/7); pred_gain scales that term, 0 = ball velocity extrapolation only.
 PID_DEFAULTS = {"kp": 0.0063, "ki": 0.00005, "kd": 0.006025, "alpha": 0.65, "beta": 0.3, "latency_s": 0.08,
-                "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0}
+                "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0, "plate_comp": 0.0}
 PID_PATH = os.getenv("BALLBOT_PID", str(REPO_ROOT / "config" / "pid.json"))
 
 
@@ -137,6 +137,8 @@ PID = PIDcontroller(kp, ki, kd, alpha, beta, max_theta=model.maxtheta, conversio
 
 latency = {"s": pid_cfg["latency_s"]}
 predictor = {"gain": pid_cfg["pred_gain"], "accel": pid_cfg["plant_accel_mm_s2"]}
+cam.plate_comp = pid_cfg["plate_comp"]
+print(f"[PID] plate_comp {cam.plate_comp} (ball measured in the plate frame when > 0)", flush=True)
 print(f"[PID] predictor gain {predictor['gain']} plant accel {predictor['accel']:.0f} mm/s^2", flush=True)
 print(f"[PID] latency compensation {latency['s'] * 1000:.0f} ms", flush=True)
 
@@ -159,8 +161,10 @@ def _watch_pid_file(period_s=1.0):
         PID.alpha, PID.beta = cfg["alpha"], cfg["beta"]
         latency["s"] = cfg["latency_s"]
         predictor["gain"], predictor["accel"] = cfg["pred_gain"], cfg["plant_accel_mm_s2"]
+        cam.plate_comp = cfg["plate_comp"]
         print(f"[PID] reloaded kp={PID.kp} ki={PID.ki} kd={PID.kd} alpha={PID.alpha} beta={PID.beta} "
-              f"latency_s={latency['s']} pred_gain={predictor['gain']} plant_accel={predictor['accel']}", flush=True)
+              f"latency_s={latency['s']} pred_gain={predictor['gain']} plant_accel={predictor['accel']} "
+              f"plate_comp={cam.plate_comp}", flush=True)
 
 
 threading.Thread(target=_watch_pid_file, daemon=True).start()
@@ -241,14 +245,14 @@ print(f"[MODE] {RUN_MODE}", flush=True)
 trace_file = None
 if os.environ.get("BALLBOT_TRACE"):
     trace_file = open(os.environ["BALLBOT_TRACE"], "w", buffering=1)
-    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r\n")
+    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r,comp,shift_x,shift_y\n")
 
 
 def plate_cols():
     p = cam.plate
     if p is None:
-        return "0,,,"
-    return f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.2f}"
+        return "0,,,,0,0,0"
+    return f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.2f},{cam.plate_comp},{cam.plate_shift[0]:.2f},{cam.plate_shift[1]:.2f}"
 
 
 # Tilt commands sent, as (time, ux, uy): sin(tilt) along the commanded downhill direction, image axes.
