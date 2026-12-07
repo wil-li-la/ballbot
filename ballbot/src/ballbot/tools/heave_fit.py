@@ -8,8 +8,7 @@ frequency. Output per frequency: commanded amplitude, ring amplitude in px (and 
 known), phase lag and the equivalent delay, and the plate's peak speed.
 
 The ring's radius falls as the plate rises. The mm scale comes from the sweep (ring radius at each
-commanded height, a straight line), so it is "mm of commanded height": if the servos move less than
-commanded (270-degree mapping on 180-degree servos), real mm are smaller by the same factor.
+commanded height, a straight line), so it is "mm of commanded height".
 """
 import argparse
 import csv

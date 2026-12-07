@@ -25,12 +25,15 @@ CAL_PATH = _cfg_path("BALLBOT_CAL", "config/calibration.json")
 # Calibration
 # =============================
 
+SERVO_RANGE_DEG = 180
+
+
 def default_calibration() -> dict:
     """Defaults are SIM-ONLY. HW mode must use a real file."""
     return {
-        "s1": {"neutral": 54.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 10.0, "max": 100.0},
-        "s2": {"neutral": 54.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 10.0, "max": 100.0},
-        "s3": {"neutral": 54.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 10.0, "max": 100.0},
+        "s1": {"neutral": 36.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 6.67, "max": 66.67},
+        "s2": {"neutral": 36.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 6.67, "max": 66.67},
+        "s3": {"neutral": 36.0, "gain": 1.0, "offset": 0.0, "zero": 0.0, "min": 6.67, "max": 66.67},
     }
 
 def load_calibration(path: str | Path) -> dict:
@@ -47,7 +50,7 @@ def _ensure_fields(cal: dict) -> dict:
     for s in ("s1", "s2", "s3"):
         cal.setdefault(s, {})
         c = cal[s]
-        c.setdefault("neutral", 54.0)
+        c.setdefault("neutral", 36.0)
         c.setdefault("gain", 1.0)
         c.setdefault("offset", 0.0)
         c.setdefault("zero", 0.0)
@@ -67,7 +70,7 @@ def apply_cal(angle_cmd: float, cal: dict) -> float:
     Mapping:
       servo = neutral + gain * (model - zero) + offset
     """
-    neutral = float(cal.get("neutral", 54.0))
+    neutral = float(cal.get("neutral", 36.0))
     gain = float(cal.get("gain", 1.0))
     offset = float(cal.get("offset", 0.0))
     amin = float(cal.get("min", 0.0))
@@ -84,7 +87,7 @@ def servo_home(cal: dict) -> float:
     A safe-ish servo-space home used for explicit HOME commands (not required on ARM).
     Uses neutral+offset and clamps.
     """
-    neutral = float(cal.get("neutral", 54.0))
+    neutral = float(cal.get("neutral", 36.0))
     offset = float(cal.get("offset", 0.0))
     amin = float(cal.get("min", 0.0))
     amax = float(cal.get("max", 180.0))
@@ -116,7 +119,9 @@ class RobotController:
             self.s2 = self.kit.servo[15]
             self.s3 = self.kit.servo[14]
             for s in (self.s1, self.s2, self.s3):
-                s.actuation_range = 270
+                # MG995: 180 deg over 500-2500 us. (Until 2026-12-07 this said 270, so every servo turned
+                # 2/3 of the commanded angle; calibration.json and pid.json were rescaled with the fix.)
+                s.actuation_range = SERVO_RANGE_DEG
                 s.set_pulse_width_range(500, 2500)
 
         # Extra per-servo model-angle offsets (deg) on top of calibration.json, e.g. levelling at another height

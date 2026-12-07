@@ -98,8 +98,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # pred_gain / plant_accel_mm_s2: the predictor also integrates the tilt commands already sent but not yet acting
 # (see predict()). plant_accel_mm_s2 = ball acceleration per unit sin(tilt) as measured on this rig (well below
 # g*5/7); pred_gain scales that term, 0 = ball velocity extrapolation only.
-PID_DEFAULTS = {"kp": 0.0063, "ki": 0.00005, "kd": 0.006025, "alpha": 0.65, "beta": 0.3, "latency_s": 0.08,
-                "pred_gain": 0.0, "plant_accel_mm_s2": 1200.0}
+PID_DEFAULTS = {"kp": 0.0042, "ki": 0.000033, "kd": 0.004017, "alpha": 0.65, "beta": 0.3, "latency_s": 0.08,
+                "pred_gain": 0.0, "plant_accel_mm_s2": 1800.0}
 PID_PATH = os.getenv("BALLBOT_PID", str(REPO_ROOT / "config" / "pid.json"))
 
 

@@ -26,8 +26,9 @@ against the time it was sent), empty plate.
   | 6 | 0.39 | 155 | 72 | 74 |
   | 7 | 0.33 | 171 | 68 | 73 |
 
-  mm here = ring px / 4.7 px per commanded cm. If the servos move less than commanded (270-degree
-  mapping on 180-degree servos would make it x0.67), real mm are smaller by that factor.
+  mm here = ring px / 4.7 px per commanded cm, measured while the servos were driven as 270-degree
+  units (they are 180: real travel was 2/3 of the commanded one). Fixed 2026-12-07 evening; the table
+  has not been re-measured since.
   So the plate gives ~15 mm/s of peak speed per mm of commanded amplitude at any of these frequencies,
   and the usable amplitude at 8.8 cm is 6 mm (8.2-9.4 cm): **~75-90 mm/s at most.**
 - **e ~ 0.8** (not measured with a ruler): a ping-pong ball on a rigid block gives ~0.9 (ITTF: 30 cm ->
@@ -79,6 +80,11 @@ against the time it was sent), empty plate.
   does not do is reverse without losing ~4 mm, or return to where it was. Each bounce rise starts with
   a reversal. Cause not yet known (binding joints with soft servos, or play); servos are 180 deg
   units driven as 270 (real angle = 2/3 of the commanded one).
+- **Servo range fixed (20:30).** The MG995s are 180-degree servos; the controller drove them as 270, so
+  every angle was 2/3 of the commanded one (tilt, heave, everything). Now `SERVO_RANGE_DEG = 180`;
+  `calibration.json` neutral / offsets / clamps x2/3 (same pulse at rest: 820 / 976 / 894 us) and
+  `pid.json` kp, ki, kd x2/3, plant_accel x1.5, so the balance loop is the same loop. Ramp top 9.6 cm
+  (s1 reaches its end clamp at ~9.65).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
