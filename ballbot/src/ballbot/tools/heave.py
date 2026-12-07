@@ -31,7 +31,7 @@ from ballbot.runtime.controller import RobotController
 from ballbot.runtime.robotKinematics import RobotKinematics
 
 H0 = 8.26                 # main.py's plate height, cm
-H_MIN, H_MAX = 7.2, 9.4   # stay inside the kinematics' range (6.5-10.0 cm) and the servo clamps
+H_MIN, H_MAX = 6.6, 9.9   # the kinematics solve 6.5-10.0 cm; servo commands stay inside the calibration clamps
 
 
 class Logger:
