@@ -9,11 +9,12 @@ import signal
 import numpy as np
 import os
 import json
+import pickle
 from pathlib import Path
 from dataclasses import dataclass
 
 from .camera import Camera
-from .controller import RobotController, apply_cal, SERVO_RANGE_DEG
+from .controller import RobotController, apply_cal
 from .robotKinematics import RobotKinematics
 from .kick import Kicker, watch as watch_kick
 from .bounce import Bouncer, watch as watch_bounce
@@ -22,6 +23,7 @@ from .debug_overlay import draw_legend
 from . import autocal
 from .trajectory import Trajectory
 from .sense import SenseMonitor
+from .panel import RING_PX_PER_MM
 from .bounce import DEFAULTS as BOUNCE_DEFAULTS
 
 #-----------------------------
@@ -542,7 +544,6 @@ lat = Latency()
 # Telemetry for the panel under the live view: the last few seconds of what was commanded and what the
 # camera saw the plate and the ball do. The servos give no feedback; the plate's real height comes from
 # the ring's radius (it shrinks as the plate rises).
-RING_PX_PER_MM = 0.91          # measured 2026-12-07: 93.5 -> 81.6 px for 8.3 -> 9.6 cm
 TELE_S, TELE_AHEAD_S = 2.5, 0.35
 tele = deque(maxlen=400)       # (t_cmd, t_sensor, h_cmd cm, ring r px or None, ball z mm or None)
 tele_impacts = deque(maxlen=40)
@@ -550,20 +551,7 @@ tele_state = {"r0": None, "h0": None, "count": 0, "theta": 0.0, "phi": 0.0, "h":
 tele_servo = deque(maxlen=400)   # (t_cmd, s1, s2, s3): servo angles sent, deg
 tele_pred = deque(maxlen=60)     # (t, predicted time of the next impact), to score the timing afterwards
 tele_bounces = deque(maxlen=8)   # one dict per impact seen: the push table's rows
-G_MM = 9810.0
-LEG_COLS = ((80, 80, 255), (80, 220, 80), (255, 170, 60))     # s1 red, s2 green, s3 blue (BGR)
 _plan_model = RobotKinematics()
-
-
-def pulse_us(angle):
-    """Servo pulse width for an angle: 500-2500 us over the servo's range (controller.py)."""
-    return 500.0 + 2000.0 * angle / SERVO_RANGE_DEG
-
-
-def need_plate_speed(T, e):
-    """Upward plate speed at the impact that keeps a bounce of flight time T going: the ball lands at
-    g T / 2 and leaves at e v + (1 + e) u, which must again be g T / 2."""
-    return 0.5 * G_MM * T * (1.0 - e) / (1.0 + e)
 
 
 def plan_ahead(now, span_s, step_s=0.02):
@@ -610,6 +598,9 @@ def tele_record(now, t_frame, h, theta, phi):
         return
     if bouncer.ramp_targets:
         tele_pred.append((now, bouncer.ramp_targets[0]))
+    for b in tele_bounces:                                 # the plate's real speed, once the frames after it are in
+        if b["u"] is None and not b["u_done"] and now - b["t"] > 0.1:
+            b["u"], b["u_done"] = _plate_speed_at(b["t"]), True
     if bouncer.state == "WAIT" and ring is not None:       # plate at rest: the ring radius that means "0 mm"
         r0 = tele_state["r0"]
         tele_state["r0"] = ring if r0 is None or tele_state["h0"] != h else 0.95 * r0 + 0.05 * ring
@@ -621,109 +612,15 @@ def tele_record(now, t_frame, h, theta, phi):
         t_commit = t_imp - bouncer.cfg["ramp_lag_s"]
         held = [p for tt, p in tele_pred if tt <= t_commit and abs(p - t_imp) < 0.2]
         tele_bounces.append({"n": bouncer.count, "t": t_imp, "T": (t_imp - prev) if prev else None,
-                             "err": (held[-1] - t_imp) if held else None, "u": None})
+                             "err": (held[-1] - t_imp) if held else None, "u": None, "u_done": False})
         tele_impacts.append(t_imp)
     tele_state["count"] = bouncer.count
 
 
 TELE_S_SENSE = 6.0             # outside bounce mode nothing is predicted ahead: a longer look back
 
-
-def tele_panel(w, t_ref):
-    """Panels for the live view, as (sense, act). Sense (sense.py): numbers, then ball x, y, height and
-    latency. Act / plan: servo commands and pulses and, in bounce mode, the plate's commanded and real
-    height, the three legs (sent so far, and planned beyond 'now'), and the push table. All charts share
-    one time axis: the last few seconds, time running right, 'now' at the grey line (bounce mode leaves
-    room beyond it for what is predicted and planned)."""
-    rows = list(tele)
-    now = rows[-1][0] if rows else time.perf_counter()
-    span, ahead = (TELE_S, TELE_AHEAD_S) if bouncer is not None else (TELE_S_SENSE, 0.0)
-    marks = []
-    if bouncer is not None:
-        marks = [(t, (255, 255, 255)) for t in tele_impacts]
-        marks += [(t, (255, 0, 255)) for t in (getattr(bouncer, "ramp_targets", None) or ()) if t > now - 0.2]
-    top = sense.panel(w, now, span, ahead, marks)
-    H = 470 if bouncer is not None else 38
-    img = np.full((H, w, 3), 24, np.uint8)
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    put = lambda txt, x, y, col=(230, 230, 230), sc=0.4: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
-    sv = robot.last_servo
-    put("ACT  tilt %.1f deg @ %.0f" % (tele_state["theta"], tele_state["phi"]), 6, 14)
-    for k in range(3):                                   # per leg: angle sent and the pulse that carries it
-        if sv:
-            put("s%d %5.1f deg %4.0f us" % (k + 1, sv[k], pulse_us(sv[k])), 150 + k * 128, 14, LEG_COLS[k])
-    if bouncer is None or not rows:
-        return top, img
-    r0, h0 = tele_state["r0"], tele_state["h0"]
-    real = [(ts, (r0 - r) / RING_PX_PER_MM) for _, ts, _, r, _ in rows if r is not None] if r0 else []
-    cmd = [(t, (h - h0) * 10.0) for t, _, h, _, _ in rows] if h0 else []
-    plan = plan_ahead(now, ahead)
-    line2 = "plate cmd %+5.1f mm" % cmd[-1][1] if cmd else "plate cmd -"
-    line2 += "   real %+5.1f mm" % real[-1][1] if real else "   real - (ring not seen)"
-    nxt = bouncer.t_next
-    line2 += "   T %.0f ms" % (1000 * bouncer.T_pred) if getattr(bouncer, "T_pred", None) else ""
-    line2 += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
-    put(line2, 6, 30)
-    x_of = lambda t: int(round((t - (now - span)) / (span + ahead) * (w - 1)))
-
-    def chart(y0, y1, lo, hi, title, series, dotted=(), zero=None):
-        y_of = lambda v: int(y1 - (min(max(v, lo), hi) - lo) / (hi - lo) * (y1 - y0))
-        cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
-        if zero is not None:
-            cv2.line(img, (0, y_of(zero)), (w - 1, y_of(zero)), (60, 60, 60), 1)
-        cv2.line(img, (x_of(now), y0), (x_of(now), y1), (110, 110, 110), 1)
-        for t, col in marks:
-            if now - span < t < now + ahead:
-                cv2.line(img, (x_of(t), y0), (x_of(t), y1), col, 1)
-        for pts, col in series:
-            pts = np.array([(x_of(t), y_of(v)) for t, v in pts if t > now - span], np.int32).reshape(-1, 2)
-            if len(pts) > 1:
-                parts = np.split(pts, np.where(np.diff(pts[:, 0]) >= 40)[0] + 1)      # a gap = not seen
-                cv2.polylines(img, [q for q in parts if len(q) > 1], False, col, 1, cv2.LINE_AA)
-        for pts, col in dotted:                                                       # planned: dots
-            for t, v in pts:
-                cv2.circle(img, (x_of(t), y_of(v)), 1, col, -1)
-        put(title, 4, y0 + 12, (170, 170, 170), 0.36)
-        put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
-        put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
-
-    chart(38, 150, -14.0, 14.0, "plate mm: yellow = commanded (dots = planned), cyan = real (from the ring)",
-          [(cmd, (0, 255, 255)), (real, (255, 255, 0))],
-          dotted=[([(p[0], (p[1] - h0) * 10.0) for p in plan], (0, 255, 255))] if h0 else (), zero=0.0)
-    # the three legs: what was sent, and beyond 'now' what the plan will send
-    sent = [r for r in tele_servo if r[0] > now - span]
-    vals = [v for r in sent for v in r[1:]] + [v for p in plan for v in p[2:]]
-    lo = 5.0 * math.floor(min(vals) / 5.0 - 0.2) if vals else 0.0
-    hi = 5.0 * math.ceil(max(vals) / 5.0 + 0.2) if vals else 90.0
-    chart(156, 300, lo, hi, "legs deg: s1 red, s2 green, s3 blue   line = sent, dots = planned",
-          [([(r[0], r[k + 1]) for r in sent], LEG_COLS[k]) for k in range(3)],
-          dotted=[([(p[0], p[k + 2]) for p in plan], LEG_COLS[k]) for k in range(3)])
-
-    # push table: what each impact needs from the plate, and what it got
-    e = bouncer.cfg["e"]
-    y = 318
-    put("PUSH per impact (e %.2f): the plate must be rising at 'need' when the ball lands" % e, 6, y, (170, 170, 170), 0.36)
-    y += 16
-    put("  #    flight ms   lands mm/s   need mm/s   plan mm/s   real mm/s   timing ms", 6, y, (170, 170, 170))
-    fmt = lambda v, f="%.0f": "-" if v is None else f % v
-    T_next = getattr(bouncer, "T_pred", None)
-    if bouncer.state == "FLIGHT" and T_next:
-        y += 15
-        put(" next   %7s   %9.0f   %9.0f   %9.0f   %9s   in %+.0f" % (
-            fmt(1000 * T_next), 0.5 * G_MM * T_next, need_plate_speed(T_next, e), bouncer.cfg["ramp_speed_mm_s"],
-            "", 1000 * (nxt - now) if nxt else 0.0), 6, y, (255, 0, 255))
-    for b in list(tele_bounces)[::-1][:7]:
-        if b["u"] is None and now - b["t"] > 0.08:
-            b["u"] = _plate_speed_at(b["t"])
-        y += 15
-        T = b["T"]
-        put(" %3d    %7s   %9s   %9s   %9.0f   %9s   %7s" % (
-            b["n"], fmt(T and 1000 * T), fmt(T and 0.5 * G_MM * T), fmt(T and need_plate_speed(T, e)),
-            bouncer.cfg["ramp_speed_mm_s"], fmt(b["u"]), fmt(None if b["err"] is None else 1000 * b["err"], "%+.0f")), 6, y)
-    put("flight = time since the impact before; timing = predicted - seen impact; real = from the ring", 6, H - 6,
-        (120, 120, 120), 0.34)
-    return top, img
-
+# Dashboard feed (/raw): snapshots of the newest frame and the telemetry, drawn elsewhere
+# (tools/dashboard.py, its own process; see panel.py for why).
 _live = {"seq": 0, "item": None}
 _live_cv = threading.Condition()
 
@@ -739,37 +636,28 @@ def live_publish(frame, x, y, valid, t_sensor):
         _live_cv.notify_all()
 
 
-_panel = {"n": 0, "img": None}
-
-
-def live_jpeg(item, fps):
+def live_snapshot(item, fps):
+    """Everything the dashboard draws, as plain data (pickled): this frame and what the detector said,
+    the last seconds of sense and act telemetry, and in bounce mode the plan ahead and the push table."""
     t, frame, x, y, valid, r, win, st, z, msg, count = item
-    S = 2
-    big = cv2.resize(frame, None, fx=S, fy=S, interpolation=cv2.INTER_NEAREST)
-    if win:                                              # grey: where the detector searched
-        cv2.rectangle(big, (win[0] * S, win[1] * S), (win[2] * S - 1, win[3] * S - 1), (140, 140, 140), 1)
-    cv2.drawMarker(big, (x_t * S, y_t * S), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 12, 1)
-    if valid:
-        cv2.circle(big, (int(x * S), int(y * S)), max(1, int(r * S)), (0, 255, 0), 2)
-        cv2.drawMarker(big, (int(x * S), int(y * S)), (0, 255, 0), cv2.MARKER_CROSS, 10, 1)
-    head = f"{'BALL r=%.1f' % r if valid else 'NO BALL'}"
-    if z is not None:
-        head += f" z={z:.0f}mm"
-    head += f"  {st} n={count}  {fps:.0f}fps" if st else f"  {fps:.0f}fps"
-    for col, th in (((0, 0, 0), 4), (((0, 255, 0) if valid else (0, 0, 255)), 1)):
-        cv2.putText(big, head, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, th)
-    if msg:
-        for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
-            cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
-    top, act = tele_panel(big.shape[1], t)
-    big = np.vstack([big, top])
-    if act.shape[0] > 60:                                # bounce: act / plan as a second column
-        col = np.full((big.shape[0], act.shape[1], 3), 24, np.uint8)
-        col[:act.shape[0]] = act[:big.shape[0]]
-        big = np.hstack([big, col])
-    else:
-        big = np.vstack([big, act])
-    return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
+    f32 = lambda rows, n: np.array([[np.nan if v is None else v for v in row] for row in rows], np.float64).reshape(-1, n)
+    rows = list(tele)
+    now = rows[-1][0] if rows else time.perf_counter()
+    span, ahead = (TELE_S, TELE_AHEAD_S) if bouncer is not None else (TELE_S_SENSE, 0.0)
+    snap = {"t": t, "frame": frame, "x": x, "y": y, "valid": valid, "r": r, "win": win, "st": st, "z": z,
+            "msg": msg, "count": count, "fps": fps, "center": (x_t, y_t), "now": now, "span": span, "ahead": ahead,
+            "sense_rows": [q for q in list(sense.rows) if q[0] > now - max(span, sense.WINDOW_S) - 0.5],
+            "sense_events": list(sense.events), "r_rest": sense.r_rest,
+            "tele": f32([q for q in rows if q[0] > now - span - 0.5], 5),
+            "servo": f32([q for q in list(tele_servo) if q[0] > now - span - 0.5], 4),
+            "theta": tele_state["theta"], "phi": tele_state["phi"], "r0": tele_state["r0"], "h0": tele_state["h0"],
+            "last_servo": robot.last_servo, "bounce": None}
+    if bouncer is not None:
+        snap["bounce"] = {"state": bouncer.state, "e": bouncer.cfg["e"], "u_plan": bouncer.cfg["ramp_speed_mm_s"],
+                          "T_pred": getattr(bouncer, "T_pred", None), "t_next": bouncer.t_next,
+                          "impacts": list(tele_impacts), "targets": list(getattr(bouncer, "ramp_targets", None) or ()),
+                          "bounces": [dict(b) for b in tele_bounces], "plan": f32(plan_ahead(now, ahead), 5)}
+    return pickle.dumps(snap, protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def process():
@@ -946,7 +834,7 @@ def start_stream(port):
                             return           # the viewer closed the page: end this stream
                     time.sleep(0.2)          # 5 fps preview: leave the CPU to the control loop
                 return
-            if self.path == "/live":
+            if self.path == "/raw":
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
                 self.end_headers()
@@ -959,15 +847,14 @@ def start_stream(port):
                         continue
                     times.append(item[0])
                     fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0.0
-                    # The viewer gets 15 pictures a second; the header still shows the rate the loop
-                    # runs at. Drawing and encoding every processed frame cost the loop its CPU.
+                    # The dashboard gets 15 snapshots a second; fps is the rate the loop runs at.
                     if item[0] - sent_t < 1.0 / 15.0:
                         continue
                     sent_t = item[0]
                     try:
-                        jpg = live_jpeg(item, fps)
-                        self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nX-Sensor-Time: %.4f\r\n"
-                                         b"Content-Length: %d\r\n\r\n" % (item[0], len(jpg)) + jpg + b"\r\n")
+                        blob = live_snapshot(item, fps)
+                        self.wfile.write(b"--f\r\nContent-Type: application/octet-stream\r\n"
+                                         b"Content-Length: %d\r\n\r\n" % len(blob) + blob + b"\r\n")
                     except (BrokenPipeError, ConnectionResetError):
                         return
                 return

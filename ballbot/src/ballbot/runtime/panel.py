@@ -1,0 +1,162 @@
+"""The dashboard picture: camera view with what the detector reported, the sense panel (sense.py), and
+the act / plan panel. Drawn from a snapshot of the runtime's telemetry (main.py live_snapshot), in the
+dashboard's own process (tools/dashboard.py): drawing inside the runtime took the control loop from 48
+to 62 ms exposure-to-servo and from 56 to 44 frames/s (2026-12-08), since Python threads share one lock.
+"""
+import math
+
+import cv2
+import numpy as np
+
+RING_PX_PER_MM = 0.91          # measured 2026-12-07: 93.5 -> 81.6 px for 8.3 -> 9.6 cm
+G_MM = 9810.0
+SERVO_RANGE_DEG = 180.0        # as controller.py
+LEG_COLS = ((80, 80, 255), (80, 220, 80), (255, 170, 60))     # s1 red, s2 green, s3 blue (BGR)
+BG = 24
+
+
+def pulse_us(angle):
+    """Servo pulse width for an angle: 500-2500 us over the servo's range (controller.py)."""
+    return 500.0 + 2000.0 * angle / SERVO_RANGE_DEG
+
+
+def need_plate_speed(T, e):
+    """Upward plate speed at the impact that keeps a bounce of flight time T going: the ball lands at
+    g T / 2 and leaves at e v + (1 + e) u, which must again be g T / 2."""
+    return 0.5 * G_MM * T * (1.0 - e) / (1.0 + e)
+
+
+def _video(s):
+    S = 2
+    x, y, r, valid, st = s["x"], s["y"], s["r"], s["valid"], s["st"]
+    big = cv2.resize(s["frame"], None, fx=S, fy=S, interpolation=cv2.INTER_NEAREST)
+    win = s["win"]
+    if win:                                              # grey: where the detector searched
+        cv2.rectangle(big, (win[0] * S, win[1] * S), (win[2] * S - 1, win[3] * S - 1), (140, 140, 140), 1)
+    cv2.drawMarker(big, (s["center"][0] * S, s["center"][1] * S), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 12, 1)
+    if valid:
+        cv2.circle(big, (int(x * S), int(y * S)), max(1, int(r * S)), (0, 255, 0), 2)
+        cv2.drawMarker(big, (int(x * S), int(y * S)), (0, 255, 0), cv2.MARKER_CROSS, 10, 1)
+    head = "BALL r=%.1f" % r if valid else "NO BALL"
+    if s["z"] is not None:
+        head += " z=%.0fmm" % s["z"]
+    head += ("  %s n=%s" % (st, s["count"]) if st else "") + "  %.0f fps" % s["fps"]
+    for col, th in (((0, 0, 0), 4), (((0, 255, 0) if valid else (0, 0, 255)), 1)):
+        cv2.putText(big, head, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, th)
+    if s["msg"]:
+        for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
+            cv2.putText(big, s["msg"], (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
+    return big
+
+
+def _act(s, w, marks):
+    """Servo commands and pulses; in bounce mode also the plate's commanded and real height, the three
+    legs (sent so far, and beyond 'now' what the plan will send), and the push table."""
+    b = s["bounce"]
+    now, span, ahead = s["now"], s["span"], s["ahead"]
+    H = 486 if b else 38
+    img = np.full((H, w, 3), BG, np.uint8)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    put = lambda txt, x, y, col=(230, 230, 230), sc=0.4: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
+    put("ACT  tilt %.1f deg @ %.0f" % (s["theta"], s["phi"]), 6, 14)
+    sv = s["last_servo"]
+    for k in range(3):                                   # per leg: angle sent and the pulse that carries it
+        if sv:
+            put("s%d %5.1f deg  %4.0f us" % (k + 1, sv[k], pulse_us(sv[k])), 6 + k * 176, 30, LEG_COLS[k])
+    if not b:
+        return img
+    tele = s["tele"]                                     # t_cmd, t_sensor, h cm, ring px, z
+    r0, h0 = s["r0"], s["h0"]
+    plan = b["plan"]
+    cmd = np.column_stack([tele[:, 0], (tele[:, 2] - h0) * 10.0]) if (h0 and len(tele)) else np.zeros((0, 2))
+    ok = ~np.isnan(tele[:, 3]) if len(tele) else np.zeros(0, bool)
+    real = np.column_stack([tele[ok, 1], (r0 - tele[ok, 3]) / RING_PX_PER_MM]) if (r0 and ok.any()) else np.zeros((0, 2))
+    line = "plate cmd %+5.1f mm" % cmd[-1, 1] if len(cmd) else "plate cmd -"
+    line += "   real %+5.1f mm" % real[-1, 1] if len(real) else "   real - (ring not seen)"
+    nxt = b["t_next"]
+    line += "   T %.0f ms" % (1000 * b["T_pred"]) if b["T_pred"] else ""
+    line += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
+    put(line, 6, 46)
+    x_of = lambda t: np.round((np.asarray(t) - (now - span)) / (span + ahead) * (w - 1)).astype(int)
+
+    def chart(y0, y1, lo, hi, title, series, dotted=(), zero=None):
+        y_of = lambda v: np.round(y1 - (np.clip(v, lo, hi) - lo) / (hi - lo) * (y1 - y0)).astype(int)
+        cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
+        if zero is not None:
+            cv2.line(img, (0, int(y_of(zero))), (w - 1, int(y_of(zero))), (60, 60, 60), 1)
+        cv2.line(img, (int(x_of(now)), y0), (int(x_of(now)), y1), (110, 110, 110), 1)
+        for t, col in marks:
+            if now - span < t < now + ahead:
+                cv2.line(img, (int(x_of(t)), y0), (int(x_of(t)), y1), col, 1)
+        for pts, col in series:
+            pts = pts[pts[:, 0] > now - span]
+            if len(pts) > 1:
+                q = np.stack([x_of(pts[:, 0]), y_of(pts[:, 1])], axis=1).astype(np.int32)
+                parts = np.split(q, np.where(np.diff(q[:, 0]) >= 40)[0] + 1)          # a gap = not seen
+                cv2.polylines(img, [p for p in parts if len(p) > 1], False, col, 1, cv2.LINE_AA)
+        for pts, col in dotted:                                                       # planned: dots
+            if len(pts):
+                xx, yy = np.clip(x_of(pts[:, 0]), 0, w - 2), np.clip(y_of(pts[:, 1]), y0, y1 - 1)
+                for dx in (0, 1):
+                    for dy in (0, 1):
+                        img[yy + dy, xx + dx] = col
+        (tw, th), _ = cv2.getTextSize(title, font, 0.36, 1)                # the title on a patch, clear of the curves
+        cv2.rectangle(img, (2, y0 + 2), (6 + tw, y0 + 16), (24, 24, 24), -1)
+        put(title, 4, y0 + 12, (170, 170, 170), 0.36)
+        put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
+        put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
+
+    chart(54, 166, -14.0, 14.0, "plate mm: yellow = commanded (dots = planned), cyan = real (from the ring)",
+          [(cmd, (0, 255, 255)), (real, (255, 255, 0))],
+          dotted=[(np.column_stack([plan[:, 0], (plan[:, 1] - h0) * 10.0]), (0, 255, 255))] if (h0 and len(plan)) else (),
+          zero=0.0)
+    # the three legs: what was sent, and beyond 'now' what the plan will send
+    sent = s["servo"]
+    sent = sent[sent[:, 0] > now - span] if len(sent) else sent
+    vals = np.concatenate([sent[:, 1:].ravel(), plan[:, 2:].ravel() if len(plan) else np.zeros(0)])
+    lo = 5.0 * math.floor(vals.min() / 5.0 - 0.2) if len(vals) else 0.0
+    hi = 5.0 * math.ceil(vals.max() / 5.0 + 0.2) if len(vals) else 90.0
+    chart(172, 316, lo, hi, "legs deg: s1 red, s2 green, s3 blue   line = sent, dots = planned",
+          [(sent[:, [0, k + 1]], LEG_COLS[k]) for k in range(3)] if len(sent) else (),
+          dotted=[(plan[:, [0, k + 2]], LEG_COLS[k]) for k in range(3)] if len(plan) else ())
+
+    # push table: what each impact needs from the plate, and what it got
+    e, u_plan = b["e"], b["u_plan"]
+    y = 334
+    put("PUSH per impact (e %.2f): the plate must be rising at 'need' when the ball lands" % e, 6, y, (170, 170, 170), 0.36)
+    y += 16
+    put("   #  flight ms  lands mm/s  need mm/s  plan mm/s  real mm/s  timing ms", 6, y, (170, 170, 170))
+    fmt = lambda v, f="%.0f": "-" if v is None else f % v
+    row = "%4s  %9s  %10s  %9s  %9s  %9s  %9s"
+    T = b["T_pred"]
+    if b["state"] == "FLIGHT" and T:
+        y += 15
+        put(row % ("next", fmt(1000 * T), fmt(0.5 * G_MM * T), fmt(need_plate_speed(T, e)), fmt(u_plan), "",
+                   "in %+.0f" % (1000 * (nxt - now)) if nxt else ""), 6, y, (255, 0, 255))
+    for r in b["bounces"][::-1][:7]:
+        y += 15
+        T = r["T"]
+        put(row % (r["n"], fmt(T and 1000 * T), fmt(T and 0.5 * G_MM * T), fmt(T and need_plate_speed(T, e)),
+                   fmt(u_plan), fmt(r["u"]), fmt(None if r["err"] is None else 1000 * r["err"], "%+.0f")), 6, y)
+    put("flight = time since the impact before; timing = predicted - seen impact; real = from the ring", 6, H - 6,
+        (120, 120, 120), 0.34)
+    return img
+
+
+def render(s, mon):
+    """The whole dashboard picture for snapshot s. mon = a SenseMonitor to draw the sense panel with
+    (its rows are replaced by the snapshot's)."""
+    mon.rows, mon.events, mon.r_rest = s["sense_rows"], s["sense_events"], s["r_rest"]
+    b = s["bounce"]
+    marks = []
+    if b:
+        marks = [(t, (255, 255, 255)) for t in b["impacts"]] + [(t, (255, 0, 255)) for t in b["targets"] if t > s["now"] - 0.2]
+    video = _video(s)
+    w = video.shape[1]
+    left = np.vstack([video, mon.panel(w, s["now"], s["span"], s["ahead"], marks)])
+    act = _act(s, w, marks)
+    if not b:
+        return np.vstack([left, act])
+    right = np.full((left.shape[0], w, 3), BG, np.uint8)     # bounce: act / plan as a second column
+    right[:min(act.shape[0], left.shape[0])] = act[:left.shape[0]]
+    return np.hstack([left, right])

@@ -8,8 +8,8 @@
 #   scripts/demo.sh stop      stop the running demo
 #
 # Start with the plate empty (startup calibration tilts it), put the ball on after "[AUTOCAL] applied".
-# Every mode also shows the dashboard (/live: camera + sense charts) on the Pi's own screen.
-# Log: /tmp/run.log   trace: /tmp/trace.csv   stream: http://<pi>:8000/   dashboard: http://<pi>:8000/live
+# Every mode also starts the dashboard (camera + sense + act / plan charts): Pi screen and http://<pi>:8001/
+# Log: /tmp/run.log   trace: /tmp/trace.csv   stream: http://<pi>:8000/
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -30,14 +30,15 @@ case "$mode" in
 esac
 
 stop_running
-pkill -f "tools[./]liveview_loca[l]" 2>/dev/null || true
+pkill -f "tools[./]dashboar[d]" 2>/dev/null || true
 # BALLBOT_DEBUG=1 prints three lines per frame; bounce needs every frame, so it runs without them
 debug=1; [ "$mode" = bounce ] && debug=0
 BALLBOT_MODE="$mode" BALLBOT_TRACE=/tmp/trace.csv BALLBOT_HW=1 BALLBOT_DEBUG=$debug BALLBOT_STREAM_PORT=8000 \
   PYTHONPATH=src setsid -f .venv/bin/python -u -m ballbot.runtime.main > /tmp/run.log 2>&1 < /dev/null
 echo "[demo] $mode started; log /tmp/run.log, stream http://$(hostname -I 2>/dev/null | awk '{print $1}'):8000/"
-if [ -e /tmp/.X11-unix/X0 ]; then
-  # the Pi's own screen: newest /live frame only (ffplay queues frames and falls behind)
-  DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$(id -u) setsid -f python3 src/ballbot/tools/liveview_local.py \
-    > /tmp/liveview.log 2>&1 < /dev/null
-fi
+# The dashboard (camera + sense + act / plan charts) is its own process: on the Pi's screen when it has
+# one, and for browsers at http://<pi>:8001/
+disp=""; [ -e /tmp/.X11-unix/X0 ] && disp=":0"
+DISPLAY="$disp" XDG_RUNTIME_DIR=/run/user/$(id -u) PYTHONPATH=src setsid -f nice -n 5 .venv/bin/python -u -m ballbot.tools.dashboard \
+  > /tmp/dashboard.log 2>&1 < /dev/null
+echo "[demo] dashboard http://$(hostname -I 2>/dev/null | awk '{print $1}'):8001/"

@@ -245,6 +245,8 @@ class SenseMonitor:
                 pts = np.stack([tx[ok], ypix(a[ok, c_i])], axis=1).astype(np.int32)
                 parts = np.split(pts, np.where(np.diff(t[ok]) > gap_s)[0] + 1)    # a gap = not seen
                 cv2.polylines(img, [p for p in parts if len(p) > 1], False, c, 1, cv2.LINE_AA)
+            (tw, th), _ = cv2.getTextSize(title, font, 0.36, 1)                # the title on a patch, clear of the curves
+            cv2.rectangle(img, (2, y0 + 2), (6 + tw, y0 + 16), (24, 24, 24), -1)
             put(title, 4, y0 + 12, (170, 170, 170), 0.36)
             put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
             put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
