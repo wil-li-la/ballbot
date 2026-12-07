@@ -120,25 +120,38 @@ def _act(s, w, marks):
           [(sent[:, [0, k + 1]], LEG_COLS[k]) for k in range(3)] if len(sent) else (),
           dotted=[(plan[:, [0, k + 2]], LEG_COLS[k]) for k in range(3)] if len(plan) else ())
 
-    # push table: what each impact needs from the plate, and what it got
-    e, u_plan = b["e"], b["u_plan"]
+    # push table: was every contact from the second on pushed, and was the push on time
+    e, lead, dead = b["e"], b["lead"], b["dead"]
     y = 334
-    put("PUSH per impact (e %.2f): the plate must be rising at 'need' when the ball lands" % e, 6, y, (170, 170, 170), 0.36)
+    put("PUSH per contact (%s): UP is sent %.0f ms ahead; the plate needs %.0f ms to start" % (
+        b["drive"], 1000 * lead, 1000 * dead), 6, y, (170, 170, 170), 0.36)
     y += 16
-    put("   #  flight ms  lands mm/s  need mm/s  plan mm/s  real mm/s  timing ms", 6, y, (170, 170, 170))
+    put("   #  flight   need   UP sent   plate moved   rising at   predicted  push", 6, y, (170, 170, 170))
+    y += 13
+    put("          ms   mm/s   ms ahead   ms after UP   contact mm/s   ms off", 6, y, (120, 120, 120), 0.36)
     fmt = lambda v, f="%.0f": "-" if v is None else f % v
-    row = "%4s  %9s  %10s  %9s  %9s  %9s  %9s"
+    row = "%4s  %6s  %5s  %8s  %11s  %10s  %9s  %s"
     T = b["T_pred"]
     if b["state"] == "FLIGHT" and T:
         y += 15
-        put(row % ("next", fmt(1000 * T), fmt(0.5 * G_MM * T), fmt(need_plate_speed(T, e)), fmt(u_plan), "",
-                   "in %+.0f" % (1000 * (nxt - now)) if nxt else ""), 6, y, (255, 0, 255))
+        put(row % ("next", fmt(1000 * T), fmt(need_plate_speed(T, e)), "", "", "",
+                   "in %+.0f" % (1000 * (nxt - now)) if nxt else "", ""), 6, y, (255, 0, 255))
     for r in b["bounces"][::-1][:7]:
         y += 15
         T = r["T"]
-        put(row % (r["n"], fmt(T and 1000 * T), fmt(T and 0.5 * G_MM * T), fmt(T and need_plate_speed(T, e)),
-                   fmt(u_plan), fmt(r["u"]), fmt(None if r["err"] is None else 1000 * r["err"], "%+.0f")), 6, y)
-    put("flight = time since the impact before; timing = predicted - seen impact; real = from the ring", 6, H - 6,
+        # on time = sent early enough for the plate to be moving, and not so early that it has finished
+        if r["n"] < 2:
+            verdict, col = "(first)", (150, 150, 150)
+        elif r["lead"] is None:
+            verdict, col = "NO PUSH", (60, 60, 255)
+        elif dead + 0.01 <= r["lead"] <= lead + 0.08:
+            verdict, col = "ok", (80, 220, 80)
+        else:
+            verdict, col = "early" if r["lead"] > lead + 0.08 else "late", (0, 200, 255)
+        put(row % (r["n"], fmt(T and 1000 * T), fmt(T and need_plate_speed(T, e)),
+                   fmt(r["lead"] and 1000 * r["lead"]), fmt(r["moved"] and 1000 * r["moved"]), fmt(r["u"], "%+.0f"),
+                   fmt(None if r["err"] is None else 1000 * r["err"], "%+.0f"), verdict), 6, y, col)
+    put("need = plate speed that would keep that flight time; predicted = predicted - seen contact time", 6, H - 6,
         (120, 120, 120), 0.34)
     return img
 

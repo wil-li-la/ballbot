@@ -564,12 +564,7 @@ def plan_ahead(now, span_s, step_s=0.02):
     out = []
     for i in range(1, int(span_s / step_s) + 1):
         t = now + i * step_s
-        if bouncer.state == "FLIGHT" and bouncer.ramp and bouncer.ramp_targets:
-            h = bouncer._ramp_height(t)
-        elif bouncer.state == "FLIGHT" and bouncer.sine:
-            h = bouncer._h_sine(t)
-        else:
-            h = h_now
+        h = bouncer.height_at(t)
         _plan_model.solve_inverse_kinematics_spherical(tele_state["theta"], tele_state["phi"], h)
         a = [math.degrees(math.pi * 0.5 - v) for v in (_plan_model.theta1, _plan_model.theta2, _plan_model.theta3)]
         out.append((t, h) + tuple(apply_cal(a[k] + robot.extra_offsets[k], robot.cal[n])
@@ -586,6 +581,20 @@ def _plate_speed_at(t_imp):
     return float(-np.polyfit(a[:, 0] - t_imp, a[:, 1], 1)[0] / RING_PX_PER_MM)
 
 
+def _plate_moved_after(t_cmd):
+    """Seconds from an UP command to the plate having really risen 1.5 mm (ring radius against its
+    value at the command); None if the ring was hidden or the plate did not move within 0.3 s."""
+    pts = [(ts, r) for _, ts, _, r, _ in tele if r is not None and t_cmd - 0.04 <= ts <= t_cmd + 0.3]
+    base = [r for ts, r in pts if ts <= t_cmd + 0.02]
+    if not base:
+        return None
+    r_base = sum(base) / len(base)
+    for ts, r in pts:
+        if ts > t_cmd and (r_base - r) / RING_PX_PER_MM >= 1.5:
+            return ts - t_cmd
+    return None
+
+
 def tele_record(now, t_frame, h, theta, phi):
     p = cam.plate
     ring = p.r if (p is not None and p.valid) else None
@@ -598,9 +607,11 @@ def tele_record(now, t_frame, h, theta, phi):
         return
     if bouncer.ramp_targets:
         tele_pred.append((now, bouncer.ramp_targets[0]))
-    for b in tele_bounces:                                 # the plate's real speed, once the frames after it are in
-        if b["u"] is None and not b["u_done"] and now - b["t"] > 0.1:
+    for b in tele_bounces:                                 # what the plate really did, once the frames after it are in
+        if not b["u_done"] and now - b["t"] > 0.1:
             b["u"], b["u_done"] = _plate_speed_at(b["t"]), True
+            if b["up"] is not None:
+                b["moved"] = _plate_moved_after(b["up"])
     if bouncer.state == "WAIT" and ring is not None:       # plate at rest: the ring radius that means "0 mm"
         r0 = tele_state["r0"]
         tele_state["r0"] = ring if r0 is None or tele_state["h0"] != h else 0.95 * r0 + 0.05 * ring
@@ -608,11 +619,17 @@ def tele_record(now, t_frame, h, theta, phi):
     if bouncer.count > tele_state["count"] and bouncer.t_last_impact is not None:
         t_imp = bouncer.t_last_impact
         prev = tele_impacts[-1] if (tele_impacts and bouncer.count > 1) else None
-        # the prediction the plate was committed to: the one held ramp_lag_s before the impact
-        t_commit = t_imp - bouncer.cfg["ramp_lag_s"]
-        held = [p for tt, p in tele_pred if tt <= t_commit and abs(p - t_imp) < 0.2]
-        tele_bounces.append({"n": bouncer.count, "t": t_imp, "T": (t_imp - prev) if prev else None,
-                             "err": (held[-1] - t_imp) if held else None, "u": None, "u_done": False})
+        # the prediction the plate was committed to: the push's own (push drive), or the one held
+        # ramp_lag_s before the impact
+        p = bouncer.push_log.get(bouncer.count) if bouncer.push else None
+        if bouncer.push:
+            err = (p["t_hat"] - t_imp) if p else None
+        else:
+            held = [q for tt, q in tele_pred if tt <= t_imp - bouncer.cfg["ramp_lag_s"] and abs(q - t_imp) < 0.2]
+            err = (held[-1] - t_imp) if held else None
+        tele_bounces.append({"n": bouncer.count, "t": t_imp, "T": (t_imp - prev) if prev else None, "err": err,
+                             "up": p["up"] if p else None, "lead": (t_imp - p["up"]) if (p and p["up"]) else None,
+                             "moved": None, "u": None, "u_done": False})
         tele_impacts.append(t_imp)
     tele_state["count"] = bouncer.count
 
@@ -653,7 +670,8 @@ def live_snapshot(item, fps):
             "theta": tele_state["theta"], "phi": tele_state["phi"], "r0": tele_state["r0"], "h0": tele_state["h0"],
             "last_servo": robot.last_servo, "bounce": None}
     if bouncer is not None:
-        snap["bounce"] = {"state": bouncer.state, "e": bouncer.cfg["e"], "u_plan": bouncer.cfg["ramp_speed_mm_s"],
+        snap["bounce"] = {"state": bouncer.state, "e": bouncer.cfg["e"], "drive": bouncer.cfg["drive"],
+                          "lead": bouncer.cfg["push_lead_s"], "dead": bouncer.cfg["push_dead_s"],
                           "T_pred": getattr(bouncer, "T_pred", None), "t_next": bouncer.t_next,
                           "impacts": list(tele_impacts), "targets": list(getattr(bouncer, "ramp_targets", None) or ()),
                           "bounces": [dict(b) for b in tele_bounces], "plan": f32(plan_ahead(now, ahead), 5)}

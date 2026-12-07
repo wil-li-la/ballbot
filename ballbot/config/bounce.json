@@ -1,5 +1,5 @@
 {
-  "drive": "ramp",
+  "drive": "push",
   "ramp_h_lo": 7.4,
   "ramp_stroke_mm": 19.0,
   "ramp_adapt": 0.5,
@@ -54,5 +54,9 @@
   "ramp_lag_s": 0.1,
   "release_dz_mm": 30.0,
   "ramp_period_s": 0.25,
-  "e_plain": 0.75
+  "e_plain": 0.75,
+  "push_lead_s": 0.17,
+  "push_dead_s": 0.12,
+  "push_hold_s": 0.03,
+  "push_min_up_s": 0.08
 }

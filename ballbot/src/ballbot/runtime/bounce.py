@@ -17,7 +17,18 @@ Physics (docs/bounce-plan.md):
   - Steering (mirror law): at the kick, tilt the plate so the impact changes the horizontal velocity
     from v_h to v_des = k (centre - landing point) / T_next: tilt ~ |dv| / ((1 + e) v_in), towards dv.
 
-Three drives (bounce.json "drive"):
+Four drives (bounce.json "drive"):
+  - "push" (default since 2026-12-08): one latched push per impact, sent early by the plate's delay.
+    The first contact gets none (nothing is known in time); every contact from the second on gets one.
+    At every frame the times of the next two impacts are predicted (see _push_predict): the flight under
+    way fitted as a free fall (rising frames included, so the estimate is there ~60 ms after an impact
+    is seen), blended with "last impact + expected flight time" while the fit is still short, and the
+    impact after that from the ratio of successive flight times learnt on this attempt. For impact k
+    the plate is told UP once, at t_k - push_lead_s, and DOWN once, when the plate should start back
+    (t_k + push_hold_s, sent push_dead_s early). Neither is taken back when the prediction moves, so
+    the command cannot chatter (the "ramp" wave, re-decided every frame, flipped 20 times in 1.4 s on
+    2026-12-08 and the plate stood still). When a flight is shorter than the lead, the push for the
+    impact after the coming one is sent before the coming one has happened.
   - "ramp" (default): anchored on impacts. Nothing moves until the ball is falling. Each impact (the
     moment the ball looks biggest) gives the time of the next one: next = this + flight time, where the
     flight time comes from the fall before the first impact and, from then on, from the measured time
@@ -59,7 +70,7 @@ from pathlib import Path
 G = 9810.0  # mm/s^2
 
 DEFAULTS = {
-    "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
+    "drive": "push",          # "push" = one latched push per impact (see the top); "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
     "ramp_h_lo": 7.4,         # cm; bottom of the wave, and where the plate waits: its first move is then up.
                               # (At 7.0 the ring is too big for the frame and the tracker loses it.)
@@ -128,6 +139,13 @@ DEFAULTS = {
     "rest_s": 0.6,            # z below impact_max_mm without bounces for this long = stopped
     "end_s": 2.0,
     "base_level": [3.5, 0.5, -4.2],  # servo offsets learnt at h_base 6.8 (kick.py, 2026-12-07)
+    # "push" drive (heights: ramp_h_lo and ramp_stroke_mm above)
+    "push_lead_s": 0.17,      # UP command -> the plate rising at speed. Measured 2026-12-08 from rest (ring
+                              # against the command): first motion 115-135 ms after the command, half of
+                              # its rise ~185 ms after it
+    "push_dead_s": 0.12,      # command -> first motion
+    "push_hold_s": 0.03,      # the plate keeps rising until this long after the predicted impact
+    "push_min_up_s": 0.08,    # an UP command lasts at least this long
 }
 
 
@@ -306,7 +324,22 @@ class Bouncer:
 
     @property
     def ramp(self):
-        return self.cfg["drive"] == "ramp"
+        """The drives anchored on predicted impacts (they share the steering and the idle height)."""
+        return self.cfg["drive"] in ("ramp", "push")
+
+    @property
+    def push(self):
+        return self.cfg["drive"] == "push"
+
+    def height_at(self, t):
+        """The height the drive will command at time t (>= now) if nothing new is seen: the plan ahead."""
+        if self.state != "FLIGHT":
+            return self.h
+        if self.push:
+            return self._push_height(t, False)
+        if self.ramp:
+            return self._ramp_height(t) if self.ramp_targets else self.h
+        return self._h_sine(t) if self.sine else self.h
 
     def _h_idle(self):
         if self.ramp:
@@ -321,6 +354,119 @@ class Bouncer:
         self.T_made = None                         # ... as predicted before it started (to score it)
         self.ramp_targets = ()
         self._t_prev_impact = None
+        # push drive
+        self.push_log = {}                         # impact index -> {"up", "dn": command times, "t_hat": predicted impact when UP was sent}
+        self._t_hat = {}                           # impact index -> predicted time, the latest
+        self._rho = c["e"]                         # flight time / the flight time before it, learnt
+        self._T_before = None                      # duration of the flight that ended at the last impact
+        self._z_imp = 0.0                          # ball height read at the last impact (landing level)
+        self._frozen = None                        # (impact index, time): a prediction no longer revised
+
+    # ---- push drive ----
+    def _push_predict(self, now):
+        """{k: predicted time} for the next two impacts, k = count + 1 and count + 2."""
+        c = self.cfg
+        k = self.count + 1
+        t_last = self.t_last_impact
+        f = self.flight
+        fr = self._frozen
+        if fr is not None and fr[0] == k:
+            # Close to its landing the prediction is left alone: the frames around an impact are not a
+            # free fall. Unless the ball is plainly still on its way down after that time.
+            still_falling = (len(f) >= 2 and f[-1][1] > c["impact_max_mm"] and f[-1][1] < f[-2][1]
+                             and now > fr[1] + 0.03)
+            if still_falling:
+                self._frozen = fr = None
+        if fr is not None and fr[0] == k:
+            t_k = fr[1]
+        else:
+            prior = (t_last + self.T_pred) if (t_last is not None and self.T_pred) else None
+            pts = f[-12:] if t_last is not None else f[-8:]
+            t_fit, w = None, 0.0
+            fit = _fit_flight(pts) if len(pts) >= 3 else None
+            if fit is not None:
+                tf = _landing_time(fit, self._z_imp if t_last is not None else 0.0)
+                v_now = fit[2] - G * (pts[-1][0] - fit[0])
+                if tf is not None and tf > pts[-1][0] - 0.03:
+                    if t_last is None:
+                        # the first fall: only once the ball is clearly coming down (frames of the hand before)
+                        if v_now < -150.0:
+                            t_fit, w = tf, 1.0
+                    elif tf > t_last + c["min_flight_s"]:
+                        # 3 frames (36 ms) give the take-off speed to ~170 mm/s = 35 ms of flight time,
+                        # 5 frames to ~13 ms: the fit takes over from the prior as it grows
+                        t_fit, w = tf, min(max((pts[-1][0] - pts[0][0] - 0.03) / 0.06, 0.0), 1.0)
+            if t_fit is None or (w == 0.0 and prior is not None):
+                t_k = prior
+            elif prior is None:
+                t_k = t_fit
+            else:
+                t_k = (1.0 - w) * prior + w * t_fit
+            if t_k is None:
+                return {}
+            if now >= t_k - 0.02:
+                self._frozen = (k, t_k)
+        if t_last is not None:
+            T_cur, rho = max(t_k - t_last, c["min_flight_s"]), self._rho
+            self.T_pred = T_cur
+        else:
+            # the first fall counts as half a flight: from the hold height, or 15 cm when that was not seen
+            T_cur, rho = 2.0 * math.sqrt(2.0 * max(self._z_hold, 40.0) / G), c["e"]
+        return {k: t_k, k + 1: t_k + max(rho * T_cur, c["min_flight_s"])}
+
+    def _push_impact(self, t_imp, v_in, z_imp):
+        """An impact was seen: learn the flight-time ratio, predict this flight, score the push."""
+        c = self.cfg
+        if self._t_prev_impact is not None:
+            T_obs = t_imp - self._t_prev_impact
+        else:
+            v = min(v_in, math.sqrt(2 * G * max(self._z_hold, 40.0)))
+            T_obs = 2.0 * v / G                                 # the fall, as a whole flight
+        if self._T_before:
+            self._rho = min(max(0.5 * self._rho + 0.5 * T_obs / self._T_before, 0.6), 1.15)
+        rho = self._rho if self._T_before else c["e"]
+        self._T_before = T_obs
+        self.T_pred = min(max(rho * T_obs, c["min_flight_s"]), 0.45)
+        self._t_prev_impact = t_imp
+        self._z_imp = z_imp
+        self._frozen = None
+        p = self.push_log.get(self.count)
+        note = f" T={T_obs:.3f} rho={self._rho:.2f} next={self.T_pred:.3f}"
+        if p is not None and p["up"] is not None:
+            note += f" push: up {1000 * (t_imp - p['up']):.0f} ms before, predicted {1000 * (p['t_hat'] - t_imp):+.0f} ms off"
+        elif self.count >= 2:
+            note += " push: NONE" + (" (too late)" if p is not None else "")
+        return note
+
+    def _push_height(self, t, commit):
+        """Commanded height at time t. commit=True (the control loop, t = now) latches the UP and DOWN
+        commands as they fall due; commit=False only reads the plan (for the dashboard's look ahead)."""
+        c = self.cfg
+        lo = c["ramp_h_lo"]
+        hi = lo + 0.1 * c["ramp_stroke_mm"]
+        t_hat, high = self._t_hat, False
+        for k in sorted(set(list(t_hat)) | set(list(self.push_log))):
+            t_k = t_hat.get(k)
+            p = self.push_log.get(k)
+            if p is None:
+                # the first contact gets no push; an impact already seen gets none after the fact
+                # (a command can only go out with a frame, every 18 ms: sent when due within half of that)
+                if k < 2 or k <= self.count or t_k is None or t < t_k - c["push_lead_s"] - 0.009:
+                    continue
+                late = t >= t_k - c["push_dead_s"] + 0.03        # the plate could not even start in time
+                p = {"up": None if late else t, "dn": t if late else None, "t_hat": t_k}
+                if commit:
+                    self.push_log[k] = p
+                    self.event += f" up#{k} lead={t_k - t:.3f}" + (" TOO LATE" if late else "")
+            if p["dn"] is not None:
+                continue
+            tk = t_k if t_k is not None else p["t_hat"]
+            if t >= max(tk + c["push_hold_s"] - c["push_dead_s"], p["up"] + c["push_min_up_s"]):
+                if commit:
+                    p["dn"] = t
+                continue
+            high = True
+        return hi if high else lo
 
     def _ramp_predict(self, now):
         """Predicted times of the coming impact and of the one after it."""
@@ -639,7 +785,9 @@ class Bouncer:
                                 # the plate would be later in its cycle than wanted -> delay the sine
                                 self.t_sine0 += k * err / (360.0 * c["sine_f_hz"])
                                 self.event += f" shift={k * err:.0f}"
-                        if self.ramp:
+                        if self.push:
+                            self.event += self._push_impact(t_imp, v_in, self.z_min[1])
+                        elif self.ramp:
                             self.event += self._ramp_impact(t_imp, v_in)
                         print(f"[BOUNCE] #{idx} {self.event}", flush=True)
                         self.message = f"bounces: {self.count}"
@@ -681,8 +829,16 @@ class Bouncer:
                     self._plan_from(p["t"], p["v_in"], p["idx"], False)
             if self.ramp:
                 if self.state == "FLIGHT":
-                    self.ramp_targets = self._ramp_predict(now)
-                    h = self._ramp_height(now)
+                    if self.push:
+                        nxt = self._push_predict(now)
+                        if self.t_last_impact is not None:       # keep the last impact: its DOWN may be pending
+                            nxt[self.count] = self.t_last_impact
+                        self._t_hat = nxt
+                        self.ramp_targets = tuple(nxt[k] for k in (self.count + 1, self.count + 2) if k in nxt)
+                        h = self._push_height(now, True)
+                    else:
+                        self.ramp_targets = self._ramp_predict(now)
+                        h = self._ramp_height(now)
                     # Steer on every frame, from the first fall on: the tilt for the coming impact follows
                     # the ball's latest position and drift. (Recorded 2026-12-07: one tilt frozen ~0.1 s
                     # after each impact, none before the first, cap 3 deg; balls landing 35-47 mm off
