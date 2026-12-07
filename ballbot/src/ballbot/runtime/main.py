@@ -576,6 +576,9 @@ def live_publish(frame, x, y, valid, t_sensor):
         _live_cv.notify_all()
 
 
+_panel = {"n": 0, "img": None}
+
+
 def live_jpeg(item, fps):
     t, frame, x, y, valid, r, win, st, z, msg, count = item
     S = 2
@@ -596,7 +599,12 @@ def live_jpeg(item, fps):
         for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
             cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
     if bouncer is not None:
-        big = np.vstack([big, tele_panel(big.shape[1], t)])
+        # the panel is redrawn every third frame: drawing it on every frame took the camera from 55 to
+        # 45 fps and added ~8 ms to the control chain (measured with the Pi's own viewer connected)
+        _panel["n"] += 1
+        if _panel["img"] is None or _panel["n"] % 3 == 0:
+            _panel["img"] = tele_panel(big.shape[1], t)
+        big = np.vstack([big, _panel["img"]])
     return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
 
 
