@@ -240,6 +240,9 @@ elif RUN_MODE not in ("balance", "bounce"):
 bouncer = None
 if RUN_MODE == "bounce":
     bouncer = Bouncer(os.getenv("BALLBOT_BOUNCE", str(REPO_ROOT / "config" / "bounce.json")))
+    # arrive at the waiting height from below, like the calibration did at its own (see autocal.run)
+    robot.Goto_N_time_spherical(0.0, 0.0, max(bouncer._h_idle() - 0.4, 6.6))
+    time.sleep(0.5)
     threading.Thread(target=watch_bounce, args=(bouncer,), daemon=True).start()
     cam.radius_gate, cam.radius_ref = (0.75, 1.35), "last"   # frame to frame: a 1.7 m/s fall grows r <15 %
     # tuned 2026-12-07 on 10 recorded drops scored against an offline-only colour oracle

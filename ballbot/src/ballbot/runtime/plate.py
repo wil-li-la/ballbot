@@ -81,7 +81,10 @@ class PlateTracker:
                 break
             px, py = px[keep], py[keep]
             cx, cy, r = _fit_circle(px, py)
-        if not (0.85 * self.r0 <= r <= 1.15 * self.r0) or math.hypot(cx - self.cx, cy - self.cy) > 0.25 * self.r0:
+        # r0 is the ring at the height the startup calibration ran at; over the plate's whole travel the
+        # ring is 0.87-1.12 of it, and r0 itself comes out 5 % different from run to run. (With +-15 % the
+        # ring at 7.0 cm was rejected for good after a calibration that had read r0 small.)
+        if not (0.75 * self.r0 <= r <= 1.3 * self.r0) or math.hypot(cx - self.cx, cy - self.cy) > 0.25 * self.r0:
             self.valid = False                                                    # a jump this big is a bad fit
             return self.valid
         self.cx, self.cy, self.r = cx, cy, r
