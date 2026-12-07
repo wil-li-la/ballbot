@@ -89,6 +89,15 @@ against the time it was sent), empty plate.
   4.7 before). Coming back down to 8.3 it stops at 89.0; only after going below (7.8) and up again
   does it read 93.5: the lost motion on reversal (~4.5 px, about 5 mm) is still there and is
   mechanical. Balance and circle have not been re-run with a ball since the rescale.
+- **Step response of the full stroke (21:00, empty plate, 7.0 <-> 9.6 cm, 180-degree mapping).** Up:
+  first motion 55-70 ms after the command, ~120 mm/s at best, most of the stroke by 230 ms, settled
+  by 340 ms. One of the rises stopped half way (ring 94.7 instead of 82) and stayed there; the
+  following down command then moved nothing for 550 ms. Another descent stopped after 4 px and hung at
+  86 for the 600 ms logged. Cause unknown: supply sag (three MG995 on 6 V 2 A) or the plate hanging.
+  In bounce mode the ring only went 103 -> 96 px during the rises (a third of the stroke): the rise
+  is commanded for 0.14 s and re-timed on every frame, so the command flips up and down faster than
+  the plate can answer. The plate's speed (~120 mm/s), not its stroke, is the limit: a bounce of
+  period T needs 427 T mm/s at e 0.84, i.e. T <= 0.28 s.
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
