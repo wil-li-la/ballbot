@@ -71,6 +71,14 @@ against the time it was sent), empty plate.
   latching or rate-limiting the rise instead halved the plate speed at impact in simulation).
   Open: ball x, y are not corrected for perspective (the image of a ball at
   twice the distance is half as far from the optical axis).
+- **Descent test (20:00): the "dead zone below 8.2 cm" is lost motion on every reversal.** Empty plate,
+  0.1 cm steps every 1.5 s, 8.3 -> 6.6 -> 8.3 cm, ring radius: no motion for the first 0.4 cm going down
+  (92.2 px until 7.9), then steady to 101.5 px at 6.6; going back up no motion for 0.3 cm, then slow,
+  and at 8.3 cm the ring read 96.9, not 92.2: the plate ended about half the stroke lower than it
+  started, with its centre 7 px off. So the plate follows downward commands below 8.2 cm; what it
+  does not do is reverse without losing ~4 mm, or return to where it was. Each bounce rise starts with
+  a reversal. Cause not yet known (binding joints with soft servos, or play); servos are 180 deg
+  units driven as 270 (real angle = 2/3 of the commanded one).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
