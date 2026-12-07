@@ -117,6 +117,14 @@ against the time it was sent), empty plate.
   speed from the second impact and 16-19 bounces in most runs when `ramp_lag_s` is right; 25 ms of
   error in it halves the plate speed at impact. It is the number to measure next (commanded height
   against ring radius in /tmp/trace.csv during real attempts).
+- **Triangle wave on the rig (22:45), then square.** The user still saw the push start at the third
+  bounce. Recorded ring radius against the command: the timing was right from the first impact on (plate
+  rising at impacts 1 and 2, lag 80-100 ms, so `ramp_lag_s` 0.1 holds), but the first cycle of the
+  wave moved nothing (lost motion at reversal) and after that a 12 mm command came out as ~6.6 mm, ~46
+  mm/s at the impacts, where a 0.25 s bounce needs ~110. Now the wave is square with the full 16 mm:
+  the servos run flat out both ways. Simulation: plate at its full speed at every impact from the
+  second on, sustained in 12 of 12 runs for a real lag of 85-110 ms, and still sustained at 90 mm/s;
+  fails if the real lag is 60 ms (lag set too long).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

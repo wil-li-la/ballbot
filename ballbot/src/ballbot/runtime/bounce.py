@@ -341,7 +341,7 @@ class Bouncer:
         return (tau, tau + max(c["e"] * T_cur + self.ramp_c, c["min_flight_s"]))
 
     def _ramp_height(self, now):
-        """Commanded height: a triangle wave locked to the predicted impacts, sent ramp_lag_s early.
+        """Commanded height: a square wave locked to the predicted impacts, sent ramp_lag_s early.
 
         The plate answers late (dead time, then at most ramp_speed_mm_s) and an impact is only seen
         ~0.14 s after it happened, which is most of a 0.25 s flight; a rise decided per impact therefore
@@ -350,7 +350,7 @@ class Bouncer:
         and it is taken out by commanding for the time now + lag. The plate goes up through the middle
         of its travel at every predicted impact (up from T/4 before it to T/4 after it) and comes down in
         between, so it is moving up at close to full speed whenever the ball lands within +-T/4 of the
-        prediction. Its travel is what its speed allows in that time: 2 A = 0.9 v T / 2."""
+        prediction."""
         c = self.cfg
         mid = c["ramp_h_lo"] + 0.05 * c["ramp_stroke_mm"]
         if not self.ramp_targets:
@@ -364,15 +364,12 @@ class Bouncer:
         prev = max((m for m in marks if m <= t), default=None)
         gap = (nxt - prev) if prev is not None else T
         q = 0.25 * min(gap, T)                                 # the plate rises from q before an impact to q after
-        A = min(0.5 * c["ramp_stroke_mm"], 0.9 * c["ramp_speed_mm_s"] * q)
-        if nxt - t <= q:
-            x = -A * (nxt - t) / q                             # rising towards the next impact
-        elif prev is not None and t - prev <= q:
-            x = A * (t - prev) / q                             # still rising after the last one
-        elif prev is None:
-            x = -A                                             # first fall: wait at the bottom
-        else:
-            x = A - 2 * A * (t - prev - q) / max(gap - 2 * q, 1e-3)   # coming down in between
+        # Square, not triangle: told "top" for the half period around each impact and "bottom" for the
+        # other half, the servos run flat out both ways. A triangle of 12 mm at 4 Hz came out as 6.6 mm
+        # and ~46 mm/s at the impacts (recorded 22:45; the first cycle did not move the plate at all:
+        # ~5 mm are lost at every reversal), on time but at 40 % of the speed a 0.25 s bounce needs.
+        A = 0.5 * c["ramp_stroke_mm"]
+        x = A if (nxt - t <= q or (prev is not None and t - prev <= q)) else -A
         self._wave_A = A
         return mid + 0.1 * x
 
