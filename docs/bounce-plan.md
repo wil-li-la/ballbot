@@ -109,6 +109,14 @@ against the time it was sent), empty plate.
   from a 200 mm drop the plate is at full speed from the second impact on and 3 of 4 runs pass 10
   bounces; from 120 mm the flights (< 0.26 s) leave no time for a stroke and it dies; at 90 mm/s it
   dies. There is no margin: drop from 20 cm or higher.
+- **Wave instead of pulses (22:30).** With the committed step the user saw no push at all: flights were
+  0.2-0.29 s, and a rise that must start after the last impact is seen (0.14 s late) and be back down
+  before the next has 0-3 mm of stroke left. The plate now runs a triangle wave locked to the
+  predicted impacts and commanded `ramp_lag_s` early (delay compensation): rising from T/4 before each
+  predicted impact to T/4 after it, travel 0.9 v T / 2 (13 mm at T = 0.25 s). Simulation: plate at full
+  speed from the second impact and 16-19 bounces in most runs when `ramp_lag_s` is right; 25 ms of
+  error in it halves the plate speed at impact. It is the number to measure next (commanded height
+  against ring radius in /tmp/trace.csv during real attempts).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

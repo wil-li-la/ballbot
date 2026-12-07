@@ -22,10 +22,10 @@ Three drives (bounce.json "drive"):
     moment the ball looks biggest) gives the time of the next one: next = this + flight time, where the
     flight time comes from the fall before the first impact and, from then on, from the measured time
     between impacts (T_next = e T + c, c corrected after every bounce by the prediction's own error, so
-    the estimate improves bounce by bounce). For each predicted impact the plate makes one rise, sent
-    as a step early enough that the plate is half way up and at full speed when the ball lands, and
-    taken back after it (see _ramp_height). The speed added per bounce is then about constant and the
-    bounce height settles by itself: v_in -> u (1 + e) / (1 - e).
+    the estimate improves bounce by bounce). The plate moves in a triangle wave locked to the predicted
+    impacts and sent one plate lag early, so it is rising through the middle of its travel when the
+    ball lands (see _ramp_height). The speed added per bounce is then about constant and the bounce
+    height settles by itself: v_in -> u (1 + e) / (1 - e).
     An impact is only seen ~0.13 s after it happened, so while a ball is coming down its landing time
     is also taken from the fall itself (the fit of this flight).
   - "sine" (default): the plate heaves open loop, h = sine_h_mid + sine_a_mm sin(2 pi sine_f_hz t), from
@@ -61,11 +61,12 @@ G = 9810.0  # mm/s^2
 DEFAULTS = {
     "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
-    "ramp_h_lo": 8.0,         # cm; the plate waits here (mid-range: the linkage allows the most tilt)
-    "ramp_stroke_mm": 16.0,   # the longest rise; each rise is as long as its flight leaves time for
-    "ramp_delay_s": 0.06,     # command -> first motion of the plate (step response: 55-70 ms)
-    "ramp_speed_mm_s": 120.0, # the plate's speed once moving (step response of the full stroke)
-    "ramp_hold_s": 0.05,      # stay up this long after the predicted impact, then go back down
+    "ramp_h_lo": 7.8,         # cm; bottom of the wave. The plate waits at the middle (lo + stroke / 2)
+    "ramp_stroke_mm": 16.0,   # the largest peak-to-peak travel (7.8-9.4 cm); less when the flight is short
+    "ramp_lag_s": 0.1,        # the plate is where it was told to be this much later: 78-92 ms measured with
+                              # sines at 3-5 Hz, plus half a frame because the command changes once per frame.
+                              # Simulation: 25 ms of error here halves the plate speed at impact.
+    "ramp_speed_mm_s": 120.0, # the plate's best speed (step response of the full stroke)
     "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
     "ramp_adapt": 0.5,        # share of each flight-time prediction error put into c
     # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
@@ -300,7 +301,7 @@ class Bouncer:
 
     def _h_idle(self):
         if self.ramp:
-            return self.cfg["ramp_h_lo"]
+            return self.cfg["ramp_h_lo"] + 0.05 * self.cfg["ramp_stroke_mm"]
         return self.cfg["sine_h_mid"] if self.sine else self.cfg["h_base"]
 
     # ---- ramp drive ----
@@ -310,9 +311,6 @@ class Bouncer:
         self.T_pred = None                         # predicted duration of the flight now under way
         self.T_made = None                         # ... as predicted before it started (to score it)
         self.ramp_targets = ()
-        self._rise = None                          # the rise under way: (impact index, stroke mm, t_down)
-        self._rise_done = -1                       # impact index of the last rise started
-        self._chain = None                         # (impact index, time, flight after it) predicted past that rise
         self._t_prev_impact = None
 
     def _ramp_predict(self, now):
@@ -330,8 +328,8 @@ class Bouncer:
             if fit is not None:
                 v_now = fit[2] - G * (pts[-1][0] - fit[0])
                 t_fit = _landing_time(fit, 0.0)
-                ok = (t_fit is not None and (v_now < -150.0 if t_last is None
-                                             else t_fit > t_last + c["min_flight_s"]))
+                ok = (t_fit is not None and t_fit > pts[-1][0] and v_now < -150.0
+                      and (t_last is None or t_fit > t_last + c["min_flight_s"]))
                 if ok:
                     tau = t_fit
                     # this flight's duration: since the last impact, or (first fall) as if from a bounce
@@ -343,46 +341,40 @@ class Bouncer:
         return (tau, tau + max(c["e"] * T_cur + self.ramp_c, c["min_flight_s"]))
 
     def _ramp_height(self, now):
-        """Commanded height. One rise per predicted impact, as a step: the servos then run at their own
-        best speed (~ramp_speed_mm_s after ramp_delay_s). The step is sent so that the plate is half way
-        up, at full speed, at the predicted impact; it is held until ramp_hold_s after it and then taken
-        back. Once sent it is not re-timed. (Until 2026-12-07 21:00 the rise was a 0.14 s ramp re-timed on
-        every frame: the command flipped up and down faster than the plate answers and the plate did a
-        third of the stroke; the user saw it start moving only at the third bounce.)
+        """Commanded height: a triangle wave locked to the predicted impacts, sent ramp_lag_s early.
 
-        The stroke is what the flight leaves time for: up S / v, down S / v and two dead times within one
-        flight, S <= v (T - 2 delay - hold) / 2."""
+        The plate answers late (dead time, then at most ramp_speed_mm_s) and an impact is only seen
+        ~0.14 s after it happened, which is most of a 0.25 s flight; a rise decided per impact therefore
+        comes too late or has no time to come back down (recorded 2026-12-07 22:10: strokes of 0-3 mm, the
+        user saw no push at all). A periodic motion does not have that problem: the delay is only a phase,
+        and it is taken out by commanding for the time now + lag. The plate goes up through the middle
+        of its travel at every predicted impact (up from T/4 before it to T/4 after it) and comes down in
+        between, so it is moving up at close to full speed whenever the ball lands within +-T/4 of the
+        prediction. Its travel is what its speed allows in that time: 2 A = 0.9 v T / 2."""
         c = self.cfg
-        v, d = c["ramp_speed_mm_s"], c["ramp_delay_s"]
-        if self._rise is not None and now >= self._rise[2]:
-            self._rise = None
-        idx = self.count + 1                                   # the impact now awaited
-        tau = T_after = None
-        if self.ramp_targets and idx > self._rise_done:
-            tau = self.ramp_targets[0]
-            T_after = self.ramp_targets[1] - tau               # the flight that follows that impact
-        elif self._chain is not None and self._chain[0] == self._rise_done + 1 and self._chain[0] <= self.count + 2:
-            # The awaited impact already has its rise and has probably happened, but is only seen
-            # ~0.14 s after the fact, which is most of a short flight. Plan the one after it from the
-            # prediction made when that rise was sent; the impact, once seen, takes over.
-            idx, tau, T_after = self._chain
-        if self._rise is None and tau is not None:
-            S = min(c["ramp_stroke_mm"], max(0.5 * v * (T_after - 2 * d - c["ramp_hold_s"]), 0.0))
-            t_cmd = tau - d - 0.5 * S / v
-            # late is still worth it while the plate can be moving before the ball lands
-            if S >= 3.0 and t_cmd <= now < tau - d:
-                self._rise = (idx, S, tau + c["ramp_hold_s"])
-                self._rise_done = idx
-                self._chain = (idx + 1, tau + T_after, max(c["e"] * T_after + self.ramp_c, c["min_flight_s"]))
-            elif now >= tau - d and idx > self._rise_done:
-                # too late for this impact (always so on the first fall): it gets no push, so the flight
-                # after it is shorter; plan the following impact from here all the same
-                T_plain = max(T_after - self.ramp_c, c["min_flight_s"])
-                self._rise_done = idx
-                self._chain = (idx + 1, tau + T_plain, max(c["e"] * T_plain + self.ramp_c, c["min_flight_s"]))
-                self.event = (self.event + " " if self.event else "") + f"rise#{idx} S={S:.0f} in={tau - now:.3f}"
-        up = self._rise[1] if self._rise is not None else 0.0
-        return c["ramp_h_lo"] + 0.1 * up
+        mid = c["ramp_h_lo"] + 0.05 * c["ramp_stroke_mm"]
+        if not self.ramp_targets:
+            return mid
+        t = now + c["ramp_lag_s"]                              # when the plate will be where it is told now
+        marks = sorted(([self.t_last_impact] if self.t_last_impact is not None else []) + list(self.ramp_targets))
+        T = max(self.ramp_targets[1] - self.ramp_targets[0], c["min_flight_s"])
+        while marks[-1] <= t:                                  # the impacts past the last predicted one
+            marks.append(marks[-1] + T)
+        nxt = next(m for m in marks if m > t)
+        prev = max((m for m in marks if m <= t), default=None)
+        gap = (nxt - prev) if prev is not None else T
+        q = 0.25 * min(gap, T)                                 # the plate rises from q before an impact to q after
+        A = min(0.5 * c["ramp_stroke_mm"], 0.9 * c["ramp_speed_mm_s"] * q)
+        if nxt - t <= q:
+            x = -A * (nxt - t) / q                             # rising towards the next impact
+        elif prev is not None and t - prev <= q:
+            x = A * (t - prev) / q                             # still rising after the last one
+        elif prev is None:
+            x = -A                                             # first fall: wait at the bottom
+        else:
+            x = A - 2 * A * (t - prev - q) / max(gap - 2 * q, 1e-3)   # coming down in between
+        self._wave_A = A
+        return mid + 0.1 * x
 
     def _ramp_impact(self, t_imp, v_in):
         """An impact was seen: score the last prediction, predict this flight."""
@@ -396,7 +388,7 @@ class Bouncer:
                 note = f" T={T_obs:.3f} pred={self.T_made:.3f} c={self.ramp_c:.3f}"
             self.T_pred = c["e"] * T_obs + self.ramp_c
         else:
-            self.T_pred = 2 * c["e"] * v_in / G + (self.ramp_c if self._rise_done >= 1 else 0.0)
+            self.T_pred = 2 * c["e"] * v_in / G                # the first impact gets no push
         self.T_pred = max(self.T_pred, c["min_flight_s"])
         self.T_made = self.T_pred
         self._t_prev_impact = t_imp
@@ -410,7 +402,7 @@ class Bouncer:
         """How far (mm) the plate itself can raise a ball that rides on it."""
         c = self.cfg
         if self.ramp:
-            return c["ramp_stroke_mm"]
+            return 2.0 * getattr(self, "_wave_A", 0.5 * c["ramp_stroke_mm"])
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
     def _learn_level(self, pid_cmd, xm, ym):
