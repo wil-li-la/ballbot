@@ -119,6 +119,9 @@ class RobotController:
                 s.actuation_range = 270
                 s.set_pulse_width_range(500, 2500)
 
+        # Extra per-servo model-angle offsets (deg) on top of calibration.json, e.g. levelling at another height
+        self.extra_offsets = (0.0, 0.0, 0.0)
+
         # Debug / bookkeeping
         self.debug = False
         self._last_cmd = None
@@ -232,7 +235,8 @@ class RobotController:
     def set_motor_angles(self, a1, a2, a3):
         if not self.armed:
             return
-        self._force_angles(a1, a2, a3)
+        e1, e2, e3 = self.extra_offsets
+        self._force_angles(a1 + e1, a2 + e2, a3 + e3)
         
     def set_servo_angle_raw(self, idx: int, angle: float):
         """idx: 1..3 for s1..s3. Requires armed."""

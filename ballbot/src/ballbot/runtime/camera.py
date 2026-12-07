@@ -68,9 +68,13 @@ class Camera:
             # full field of view mode (2304x1296, up to 56 fps) instead of forcing 120 fps.
             # Ask for a 16:9 output too: a 4:3 output from this 16:9 mode crops 12.5 % off each side.
             # The ISP scales to 768x432, so take_picture() only resizes a small frame down to 267x150.
+            # queue=False: capture_request() waits for the next frame instead of returning one already
+            # finished and queued (up to a frame period older); 3 buffers keep the ISP busy without a backlog.
+            # FrameDurationLimits: the mode's full 56 fps (AE otherwise picked ~46).
             config = self.picam2.create_preview_configuration(main={"size": (768, 432), "format": format},
                                                               sensor={"output_size": (2304, 1296)},
-                                                              transform=transform)
+                                                              transform=transform, queue=False, buffer_count=3,
+                                                              controls={"FrameDurationLimits": (17857, 17857)})
         else:
             config = self.picam2.create_preview_configuration(main={"size": resolution, "format": format}, controls={"FrameDurationLimits": (8333, 8333)},
                                                               transform=transform)
@@ -124,6 +128,8 @@ class Camera:
         self.max_candidates = 3
         self.ransac_iters = 24
         self.min_support = 0.6           # share of the visible circumference that must be edge
+        self.interior_std_max = None     # see _smooth_inside; None = off
+        self.interior_edge_max = 0.15
         # Tracking: the ball rolls with inertia, so predict it with a constant-velocity Kalman filter
         self.search_margin_px = px(7.9)  # search window = 1.5 r + margin around the prediction
         self.gate_px = px(7.1)           # accept detections this close to the prediction
@@ -136,6 +142,13 @@ class Camera:
         self._dbg_window = None
         self.acquire_support = 0.7       # stricter arc support to start a new track
         self.confirm_frames = 3          # consecutive detections before the track is reported
+        # accepted radius vs the recent median; bounce mode widens it (a ball 15 cm up looks ~half the size)
+        self.radius_gate = (0.6, 1.6)
+        self.radius_ref = "median"
+        self._trk_r = None               # radius of the track's last accepted measurement
+        self.r_tol_px, self.r_tol_rel, self.r_pred_slope = 2.5, 0.25, False
+        self._trk_rh = deque(maxlen=4)   # (t, r) of the track's last measurements, for _radius_pred
+        self.acquire_r = None            # [(min, max), ...] px radii allowed to start a track; None = any
         self._confirm = 0
         # A track stays reported only while the ball keeps being seen: of the last hit_window frames at
         # least min_hits must have a detection. A real ball is found in nearly every frame; a fragment of
@@ -159,6 +172,8 @@ class Camera:
         self._last_debug_time = 0.0
         self.fps = 0.0
         self._fps_n, self._fps_t0 = 0, time.perf_counter()
+        self.last_sensor_t = None
+        self.last_exposure_us = None
 
         self.picam2.start()
         if "AfMode" in self.picam2.camera_controls:
@@ -168,8 +183,19 @@ class Camera:
                 print("[CAM] autofocus did not converge; image may be soft", flush=True)
 
     def take_picture(self):
-        image = self.picam2.capture_array()          # blocks until the next new frame
+        # blocks until the next new frame. The request's SensorTimestamp (ns, the kernel's monotonic clock,
+        # the same clock as time.perf_counter on Linux) says when the frame was exposed, so the frame's
+        # age can be measured at every later stage (last_sensor_t, perf_counter seconds).
+        req = self.picam2.capture_request()
+        try:
+            image = req.make_array("main")
+            md = req.get_metadata()
+            ts = md.get("SensorTimestamp")
+            self.last_exposure_us = md.get("ExposureTime")
+        finally:
+            req.release()
         now = time.perf_counter()
+        self.last_sensor_t = ts / 1e9 if ts else now
         self._fps_n += 1
         if now - self._fps_t0 >= 2.0:                 # frames actually delivered per second
             self.fps = self._fps_n / (now - self._fps_t0)
@@ -229,18 +255,36 @@ class Camera:
         self._dbg_candidates = scored
 
         best = None
-        r_med = float(np.median(self._radii)) if len(self._radii) >= 10 else None
+        r_pred = self._radius_pred(now) if self.radius_ref == "last" and pred is not None else None
+        r_med = None if r_pred is not None else self._radius_ref()
+        best_cost = None
         for support, cx, cy, r in scored:                      # best support first
-            if r_med is not None and not (0.6 * r_med <= r <= 1.6 * r_med):
+            if r_pred is not None:
+                # bounce mode: the radius changes fast but smoothly (height), so compare with the radius
+                # this track's own recent radii predict for now, not with whatever was reported last
+                r_tol = max(self.r_tol_px, self.r_tol_rel * r_pred)
+                if abs(r - r_pred) > r_tol:
+                    continue
+            elif r_med is not None and not (self.radius_gate[0] * r_med <= r <= self.radius_gate[1] * r_med):
                 continue
             if math.hypot(cx - self.roi_center[0], cy - self.roi_center[1]) + r > self.roi_radius + 2:
                 continue                                       # not wholly on the plate
             if pred is not None:
-                if math.hypot(cx - pred[0], cy - pred[1]) > self.gate_px:
+                dpos = math.hypot(cx - pred[0], cy - pred[1])
+                if dpos > self.gate_px:
                     continue
+                # several circles can pass (the ball and an arc of the hand next to it): take the one that
+                # best continues the track, not simply the one with the most edge support
+                cost = dpos / self.gate_px + (abs(r - r_pred) / r_tol if r_pred is not None else 0.0) - support
+                if best_cost is None or cost < best_cost:
+                    best, best_cost = (cx, cy, r), cost
+                continue
             else:
                 # starting a new track needs a whole ball in view, not a fragment at the edge
                 if not (r <= cx < w - r and r <= cy < h - r) or support < self.acquire_support:
+                    continue
+                # optional size window for a new track (bounce mode: the ball held in the fingers)
+                if self.acquire_r is not None and not any(lo <= r <= hi for lo, hi in self.acquire_r):
                     continue
             best = (cx, cy, r)
             break
@@ -248,6 +292,7 @@ class Camera:
         if pred is None:                                       # no track: start afresh
             self._hits.clear()
             self._established = False
+            self._trk_rh.clear()
         self._hits.append(best is not None)
         if best is None:
             self._confirm = 0
@@ -255,6 +300,8 @@ class Camera:
                 self._established = False
             return self._report(None, "shape")
         self._kf_update(best[0], best[1], now)
+        self._trk_r = float(best[2])
+        self._trk_rh.append((now, float(best[2])))
         # a real ball is seen again and again where the filter expects it; a flicker is not.
         # Report the track only after confirm_frames consecutive detections, and only while it keeps
         # being seen (min_hits of the last hit_window frames).
@@ -273,6 +320,7 @@ class Camera:
         """Circles in img (a window of the frame), as (support, x, y, r) in frame coordinates, best first."""
         ox, oy = offset
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)             # picamera2 "RGB888" is BGR in memory
+        raw = gray
         gray = self._clahe.apply(gray)
         blur = cv2.GaussianBlur(gray, (5, 5), 1.2)
         edges = cv2.Canny(blur, self.canny_lo, self.canny_hi)
@@ -310,10 +358,29 @@ class Camera:
             t = np.linspace(0, 2 * np.pi, 72, endpoint=False)
             vx, vy = fx + ox + fr * np.cos(t), fy + oy + fr * np.sin(t)
             visible = float(((vx >= 0) & (vx < frame_wh[0]) & (vy >= 0) & (vy < frame_wh[1])).mean())
-            if visible >= 0.3 and support >= self.min_support:
+            if visible >= 0.3 and support >= self.min_support and self._smooth_inside(raw, edges, fx, fy, fr):
                 scored.append((support, fx + ox, fy + oy, fr))
         scored.sort(reverse=True)
         return scored
+
+    def _smooth_inside(self, gray, edges, cx, cy, r):
+        """The ball's inside is one smooth surface; a circle fitted to a hand, a fist or the fingers holding
+        the ball has fingers, knuckles and their shadows inside it. Measured on 2026-12-07 recordings
+        (inner 75 % of the disc, grey without CLAHE): see interior_std_max / interior_edge_max."""
+        if self.interior_std_max is None:
+            return True
+        ri = 0.75 * r
+        x0, y0 = max(0, int(cx - ri)), max(0, int(cy - ri))
+        x1, y1 = min(gray.shape[1], int(cx + ri) + 1), min(gray.shape[0], int(cy + ri) + 1)
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            return True
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        inside = (xx - cx) ** 2 + (yy - cy) ** 2 < ri * ri
+        if inside.sum() < 9:
+            return True
+        g = gray[y0:y1, x0:x1][inside]
+        e = edges[y0:y1, x0:x1][inside]
+        return float(g.std()) <= self.interior_std_max and float((e > 0).mean()) <= self.interior_edge_max
 
     def _ransac_circle(self, xs, ys, cx, cy, r, tol=1.5):
         """RANSAC circle on the edge points near a candidate (all hypotheses at once, vectorised)."""
@@ -379,7 +446,31 @@ class Camera:
             return 0.0, 0.0
         return float(self._kf_s[2]), float(self._kf_s[3])
 
+    def _radius_ref(self):
+        """Radius a new detection is compared with (radius_gate): the median of the recent radii, or in
+        bounce mode (radius_ref = "last") the last accepted radius, since a falling ball grows quickly but
+        steadily from frame to frame."""
+        if self.radius_ref == "last":
+            # the track's own last measurement: _radii only grows once a track is reported, so a track
+            # that is still being confirmed would be compared with a radius from an older, other object
+            return self._trk_r if self._kf_s is not None else None
+        return float(np.median(self._radii)) if len(self._radii) >= 10 else None
+
+    def _radius_pred(self, now):
+        """The track's radius extrapolated to now from its last few measurements (a falling or rising
+        ball's image radius changes smoothly); the last radius if there is only one."""
+        h = self._trk_rh
+        if not h:
+            return None
+        if not self.r_pred_slope or len(h) < 3 or now - h[-1][0] > 0.1:
+            return h[-1][1]
+        t = np.array([p[0] for p in h]); r = np.array([p[1] for p in h])
+        a, b = np.polyfit(t - t[-1], r, 1)
+        return float(min(max(b + a * (now - t[-1]), 0.8 * r[-1]), 1.25 * r[-1]))
+
     def _r_est(self):
+        if self.radius_ref == "last" and self._trk_r is not None and self._kf_s is not None:
+            return self._trk_r
         return float(np.median(self._radii)) if self._radii else 0.5 * self.ball_max_r
 
     @staticmethod
@@ -434,14 +525,14 @@ class Camera:
         now = time.time()
         tracking = now - self._last_valid_t < self.track_timeout_s
         lx, ly = self.queue[-1]
-        r_med = float(np.median(self._radii)) if len(self._radii) >= 10 else None
+        r_med = self._radius_ref()
         best, best_d = None, None
         for cx, cy, r in circles:
             if not (0 <= cx < w and 0 <= cy < h):                      # centre must be in view
                 continue
             if math.hypot(cx - sx, cy - sy) > self.roi_radius:         # off the plate
                 continue
-            if r_med is not None and not (0.6 * r_med <= r <= 1.6 * r_med):
+            if r_med is not None and not (self.radius_gate[0] * r_med <= r <= self.radius_gate[1] * r_med):
                 continue
             d = math.hypot(cx - lx, cy - ly)
             if tracking:

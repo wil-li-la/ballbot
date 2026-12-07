@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "h_rest": 8.26,
+  "h_base": 6.8,
+  "h_top": 10.0,
+  "up_s": 0.3,
+  "ready_mm": 10.0,
+  "ready_mm_s": 30.0,
+  "hold_s": 3.0,
+  "first_base_s": 10.0,
+  "lower_cm_s": 0.5,
+  "lost_s": 0.5,
+  "level_tau_s": 4.0,
+  "base_level": [0.0, 0.0, 0.0]
+}

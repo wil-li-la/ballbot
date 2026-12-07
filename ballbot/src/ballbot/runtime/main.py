@@ -1,6 +1,7 @@
 # runtime/main.py (rewrite: fixed imports, correct init order, PID JSON only, live debug toggles)
 
 import math
+from collections import deque
 import threading
 import time
 import cv2
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 from .camera import Camera
 from .controller import RobotController
 from .robotKinematics import RobotKinematics
+from .kick import Kicker, watch as watch_kick
+from .bounce import Bouncer, watch as watch_bounce
 from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
@@ -232,16 +235,46 @@ traj = Trajectory(os.getenv("BALLBOT_TRAJ", str(REPO_ROOT / "config" / "trajecto
 RUN_MODE = os.environ.get("BALLBOT_MODE", "balance")
 if RUN_MODE == "circle":
     traj.start()
-elif RUN_MODE != "balance":
-    raise SystemExit(f"[MODE] unknown BALLBOT_MODE={RUN_MODE!r} (balance | circle)")
+elif RUN_MODE not in ("balance", "bounce"):
+    raise SystemExit(f"[MODE] unknown BALLBOT_MODE={RUN_MODE!r} (balance | circle | bounce)")
+bouncer = None
+if RUN_MODE == "bounce":
+    bouncer = Bouncer(os.getenv("BALLBOT_BOUNCE", str(REPO_ROOT / "config" / "bounce.json")))
+    threading.Thread(target=watch_bounce, args=(bouncer,), daemon=True).start()
+    cam.radius_gate, cam.radius_ref = (0.75, 1.35), "last"   # frame to frame: a 1.7 m/s fall grows r <15 %
+    # tuned 2026-12-07 on 10 recorded drops scored against an offline-only colour oracle
+    # (scratchpad evalset): flight recall 0.60 -> 0.72, false detections in flight 75 -> 0
+    cam.r_tol_px, cam.r_tol_rel, cam.r_pred_slope = 2.5, 0.25, False
+    cam.interior_std_max, cam.interior_edge_max = 24.0, 0.2
+    cam.max_candidates, cam.min_hits = 6, 4
 print(f"[MODE] {RUN_MODE}", flush=True)
+
+
+# Heave kicks while balancing (config/kick.json, hot-reloaded; off unless enabled there)
+kicker = Kicker(os.getenv("BALLBOT_KICK", str(REPO_ROOT / "config" / "kick.json")))
+threading.Thread(target=watch_kick, args=(kicker,), daemon=True).start()
+
+
+_level_model = RobotKinematics()
+
+
+def _model_angles(m, theta, phi, h):
+    m.solve_inverse_kinematics_spherical(theta, phi, h)
+    return [math.degrees(math.pi * 0.5 - t) for t in (m.theta1, m.theta2, m.theta3)]
+
+
+def level_deviation(theta, phi, h):
+    """Model-angle deviation per servo of the commanded pose from the level pose at the same height."""
+    a = _model_angles(_level_model, theta, phi, h)
+    b = _model_angles(_level_model, 0.0, 0.0, h)
+    return [x - y for x, y in zip(a, b)]
 
 
 # BALLBOT_TRACE=path.csv: one line per control step (time, valid, measured x/y, predicted x/y, velocity, tilt)
 trace_file = None
 if os.environ.get("BALLBOT_TRACE"):
     trace_file = open(os.environ["BALLBOT_TRACE"], "w", buffering=1)
-    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r\n")
+    trace_file.write("t,valid,x,y,xp,yp,vx,vy,theta,phi,plate_ok,plate_x,plate_y,plate_r,h,ball_r\n")
 
 
 def plate_cols():
@@ -295,7 +328,7 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     vel_mm = (vel[0] * k, vel[1] * k) if vel is not None else None
     # Setpoint: the trajectory's reference at the time this command acts (the prediction's time), as an
     # offset from the plate centre. The D term gets the velocity error, so a moving setpoint is not braked.
-    ball_r = cam.last_radius * k if (valid and getattr(cam, "last_radius", None)) else None
+    ball_r = cam.last_radius * k if (valid and getattr(cam, 'last_radius', None)) else None
     traj.step(now, ((raw_x - x_t) * k, (raw_y - y_t) * k), vel_mm, valid, ball_r)
     (rx, ry), (rvx, rvy), (rax, ray) = traj.reference(now + latency["s"])
     stream_state.update(ref=(x_t + rx / k, y_t + ry / k) if traj.state in ("circle", "exit") else None)
@@ -310,6 +343,18 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     if valid:
         g = traj.ff_gain() / predictor["accel"]
         ux, uy = ux + g * rax, uy + g * ray
+    if bouncer is not None:
+        # while detecting, only a circle the size of the held ball may start a track
+        # (or of the ball resting on the plate, so it can still be balanced)
+        rr = bouncer.cfg["r_rest_px"]
+        cam.acquire_r = ([bouncer.hand_r_range(), (0.85 * rr, 1.2 * rr)]
+                         if bouncer.state == "WAIT" else None)
+        ux, uy, h = bouncer.step(now, valid, raw_x, raw_y, getattr(cam, "last_radius", None) if valid else None,
+                                 k, (x_t, y_t), (ux, uy))
+        balancing = (bouncer.state in ("WAIT", "END") and bouncer.z is not None
+                     and bouncer.z < bouncer.cfg["impact_max_mm"])
+        if not balancing:
+            PID.sum_err_x = PID.sum_err_y = 0.0     # no integral wind-up while the ball is held or flying
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
     if s > s_max:
@@ -321,12 +366,20 @@ def update_robot_pos(x_t, y_t, x, y, valid):
     cmd_hist.append((now, ux, uy))
     while len(cmd_hist) > 2 and cmd_hist[1][0] < now - latency["s"] - 0.05:
         cmd_hist.pop(0)
+    if bouncer is None:
+        err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
+        speed = math.hypot(*vel_mm) if vel_mm is not None else None
+        h = kicker.height(now, err_mm, speed)
     if trace_file is not None:
         v = vel or (0.0, 0.0)
         trace_file.write(f"{time.perf_counter():.4f},{int(valid)},{raw_x},{raw_y},{x:.2f},{y:.2f},"
-                         f"{v[0]:.1f},{v[1]:.1f},{theta:.3f},{phi:.1f},{plate_cols()}\n")
+                         f"{v[0]:.1f},{v[1]:.1f},{theta:.3f},{phi:.1f},{plate_cols()},{h:.2f},"
+                         f"{(getattr(cam, 'last_radius', None) or 0) if valid else 0:.2f}\n")
     stream_state.update(valid=valid, theta=theta, phi=phi)
-    robot.Goto_N_time_spherical(theta, phi, 8.26)
+    robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
+    robot.Goto_N_time_spherical(theta, phi, h)
+    if bouncer is None and kicker.state == "BASE":
+        kicker.learn(level_deviation(theta, phi, h), now)
 
     if dbg.master and dbg.pid:
         mon.pid_update(theta=theta, phi=phi, valid=valid)
@@ -341,15 +394,117 @@ def capture():
         t0 = time.perf_counter()
         frame = cam.take_picture()
         with frame_lock:
-            latest_frame = frame
+            latest_frame = (frame, cam.last_sensor_t, time.perf_counter())
         dt = time.perf_counter() - t0
         sleep_time = period - dt
         if sleep_time > 0:
             time.sleep(sleep_time)
 
 
+# Bounce mode: keep the last few seconds of camera frames in memory and write them to
+# /tmp/bounce_frames_<time>.npz when an attempt ends, to see offline what the detector saw.
+_bounce_frames = deque(maxlen=400)       # ~8 s at 50 Hz
+_bounce_prev_state = [None]
+DUMP_TRIGGER = Path("/tmp/dump_frames")
+
+
+def _dump_frames():
+    items = list(_bounce_frames)
+    _bounce_frames.clear()
+    if not items:
+        return
+
+    def dump():
+        path = f"/tmp/bounce_frames_{int(time.time())}.npz"
+        np.savez(path, t=np.array([i[0] for i in items]), frames=np.stack([i[1] for i in items]),
+                 x=np.array([i[2] for i in items]), y=np.array([i[3] for i in items]),
+                 valid=np.array([i[4] for i in items]), r=np.array([i[5] for i in items]),
+                 state=np.array([i[6] for i in items]))
+        print(f"[BOUNCE] frames -> {path} ({len(items)})", flush=True)
+    threading.Thread(target=dump, daemon=True).start()
+
+
+def _record_bounce_frame(frame, x, y, valid):
+    """Bounce mode: keep the last ~8 s of camera frames in memory; write them to /tmp/bounce_frames_<time>.npz
+    when an attempt ends or when /tmp/dump_frames appears (touch it), to see offline what the detector saw."""
+    st = bouncer.state
+    _bounce_frames.append((time.perf_counter(), frame, x, y, int(valid),
+                           getattr(cam, "last_radius", 0.0) or 0.0, st))
+    if st == "END" and _bounce_prev_state[0] == "FLIGHT" and os.getenv("BALLBOT_BOUNCE_REC", "1") == "1":
+        _dump_frames()                 # every attempt is kept for the offline detector benchmark; BALLBOT_BOUNCE_REC=0 turns it off
+    elif len(_bounce_frames) % 25 == 0 and DUMP_TRIGGER.exists():
+        DUMP_TRIGGER.unlink(missing_ok=True)
+        _dump_frames()
+    _bounce_prev_state[0] = st
+
+
+# Live view (/live): every frame the control loop processes, at its own size, with exactly what the
+# detector reported for that frame. Cheap: the overlay is drawn on a 2x copy and encoded at low quality
+# in the HTTP thread, only when a viewer is connected.
+class Latency:
+    """Where the time goes, per processed frame, printed as one [LAT] line every 5 s (ms, median / p90):
+    expo->got: sensor exposure to the capture thread having the frame (camera + ISP + resize),
+    got->start: waiting for the control loop, detect: vision, control: PID/bounce + servo I2C write,
+    expo->servo: the whole chain, and how many camera frames the loop skipped or processed."""
+    def __init__(self):
+        self.rows, self.t_print, self.cur = [], time.perf_counter(), None
+
+    def mark(self, t_sensor, t_got, t_start):
+        self.cur = (t_sensor or t_got, t_got, t_start)
+
+    def done(self, t_det, t_end):
+        if self.cur is None:
+            return
+        ts, tg, t0 = self.cur
+        self.rows.append(((tg - ts) * 1e3, (t0 - tg) * 1e3, (t_det - t0) * 1e3, (t_end - t_det) * 1e3, (t_end - ts) * 1e3))
+        if t_end - self.t_print >= 5.0:
+            a = np.array(self.rows)
+            q = lambda i: f"{np.median(a[:, i]):.0f}/{np.percentile(a[:, i], 90):.0f}"
+            print(f"[LAT] n={len(a)} ({len(a) / (t_end - self.t_print):.0f}/s) cam {cam.fps:.0f}fps exp {cam.last_exposure_us}us  expo->got {q(0)}  "
+                  f"got->start {q(1)}  detect {q(2)}  control {q(3)}  expo->servo {q(4)}", flush=True)
+            self.rows, self.t_print = [], t_end
+
+
+lat = Latency()
+_live = {"seq": 0, "item": None}
+_live_cv = threading.Condition()
+
+
+def live_publish(frame, x, y, valid, t_sensor):
+    item = (t_sensor, frame, x, y, bool(valid), getattr(cam, "last_radius", 0.0) or 0.0,
+            getattr(cam, "_dbg_window", None),
+            bouncer.state if bouncer is not None else "", None if bouncer is None else bouncer.z,
+            None if bouncer is None else bouncer.message, None if bouncer is None else bouncer.count)
+    with _live_cv:
+        _live["seq"] += 1
+        _live["item"] = item
+        _live_cv.notify_all()
+
+
+def live_jpeg(item, fps):
+    t, frame, x, y, valid, r, win, st, z, msg, count = item
+    S = 2
+    big = cv2.resize(frame, None, fx=S, fy=S, interpolation=cv2.INTER_NEAREST)
+    if win:                                              # grey: where the detector searched
+        cv2.rectangle(big, (win[0] * S, win[1] * S), (win[2] * S - 1, win[3] * S - 1), (140, 140, 140), 1)
+    cv2.drawMarker(big, (x_t * S, y_t * S), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 12, 1)
+    if valid:
+        cv2.circle(big, (int(x * S), int(y * S)), max(1, int(r * S)), (0, 255, 0), 2)
+        cv2.drawMarker(big, (int(x * S), int(y * S)), (0, 255, 0), cv2.MARKER_CROSS, 10, 1)
+    head = f"{'BALL r=%.1f' % r if valid else 'NO BALL'}"
+    if z is not None:
+        head += f" z={z:.0f}mm"
+    head += f"  {st} n={count}  {fps:.0f}fps" if st else f"  {fps:.0f}fps"
+    for col, th in (((0, 0, 0), 4), (((0, 255, 0) if valid else (0, 0, 255)), 1)):
+        cv2.putText(big, head, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, th)
+    if msg:
+        for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
+            cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
+    return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
+
+
 def process():
-    global x, y, preview_frame
+    global x, y, preview_frame, latest_frame
     hz = 50
     period = 1.0 / hz
     preview_div = 5  # ~10 fps preview
@@ -359,19 +514,26 @@ def process():
         loop_start = time.perf_counter()
 
         with frame_lock:
-            frame_copy = None if latest_frame is None else latest_frame.copy()
-
-        if frame_copy is None:
+            item = latest_frame
+            latest_frame = None                  # each camera frame is processed once
+        if item is None:
             time.sleep(0.001)
             continue
+        frame_copy, t_sensor, t_got = item
+        lat.mark(t_sensor, t_got, loop_start)
 
         # Vision
         x, y, valid = cam.coordinate(frame_copy)
+        t_det = time.perf_counter()
+        live_publish(frame_copy, x, y, valid, t_sensor)
         if count % 25 == 0:
             traj.read_config()         # config/trajectory.json edits (a stat call; the file is read on change)
 
         # Control
         update_robot_pos(x_t, y_t, x, y, valid)
+        lat.done(t_det, time.perf_counter())
+        if bouncer is not None:
+            _record_bounce_frame(frame_copy, x, y, valid)
 
         elapsed = time.perf_counter() - loop_start
         sleep_time = period - elapsed
@@ -459,12 +621,25 @@ def start_stream(port):
                 L = 25 * theta
                 cv2.arrowedLine(big, (bx, by), (int(bx + L * math.cos(a)), int(by + L * math.sin(a))),
                                 (0, 165, 255), 3, tipLength=0.25)
-        cv2.putText(big, f"camera {cam.fps:.1f} fps", (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 2)
+        cv2.putText(big, f"camera {cam.fps:.1f} fps   {kicker.state} h={kicker.h:.2f} cm   kicks={kicker.count}", (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 2)
         cv2.putText(big, f"x={x} y={y} {'OK' if valid else 'NO BALL'}  tilt={theta:.1f} deg dir={phi:.0f}",
                     (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
         cv2.putText(big, "green = want ball to go   orange = plate pushes ball", (10, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 2)
         msg = traj.message
+        if bouncer is not None:                          # bounce mode: one big status line + count
+            ok = bouncer.state == "READY"
+            col = (0, 255, 0) if ok else (0, 255, 255)
+            line = bouncer.message
+            (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_DUPLEX, 1.4, 3)
+            org = (max(10, big.shape[1] // 2 - tw // 2), big.shape[0] - 40)
+            cv2.putText(big, line, org, cv2.FONT_HERSHEY_DUPLEX, 1.4, (0, 0, 0), 8)
+            cv2.putText(big, line, org, cv2.FONT_HERSHEY_DUPLEX, 1.4, col, 3)
+            info = (f"{bouncer.state}  bounces {bouncer.count}  best {bouncer.best}  "
+                    f"z={'-' if bouncer.z is None else f'{bouncer.z:.0f} mm'}  h={bouncer.h:.2f} cm")
+            cv2.putText(big, info, (10, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 5)
+            cv2.putText(big, info, (10, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+            msg = ""
         if traj.state == "countdown":                    # big 3, 2, 1 in the middle
             (tw, th), _ = cv2.getTextSize(msg, cv2.FONT_HERSHEY_DUPLEX, 8, 14)
             org = (big.shape[1] // 2 - tw // 2, big.shape[0] // 2 + th // 2)
@@ -496,6 +671,26 @@ def start_stream(port):
                         except (BrokenPipeError, ConnectionResetError):
                             return           # the viewer closed the page: end this stream
                     time.sleep(0.2)          # 5 fps preview: leave the CPU to the control loop
+                return
+            if self.path == "/live":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
+                self.end_headers()
+                seen, times = 0, deque(maxlen=30)
+                while running:
+                    with _live_cv:
+                        _live_cv.wait_for(lambda: _live["seq"] != seen, timeout=1.0)
+                        seen, item = _live["seq"], _live["item"]
+                    if item is None:
+                        continue
+                    times.append(item[0])
+                    fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0.0
+                    try:
+                        jpg = live_jpeg(item, fps)
+                        self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nX-Sensor-Time: %.4f\r\n"
+                                         b"Content-Length: %d\r\n\r\n" % (item[0], len(jpg)) + jpg + b"\r\n")
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
                 return
             if self.path == "/frame.jpg":
                 body, ctype = annotated() or b"", "image/jpeg"

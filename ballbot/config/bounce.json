@@ -1,0 +1,40 @@
+{
+  "h_rest": 8.26,
+  "h_base": 6.8,
+  "h_top": 9.5,
+  "lead_s": 0.23,
+  "up_s": 0.15,
+  "e": 0.7,
+  "u_kick_mm_s": 300.0,
+  "target_apex_mm": 120.0,
+  "D_mm": 60.0,
+  "r_rest_px": 23.1,
+  "optical_center_px": [
+    133.5,
+    75.0
+  ],
+  "ready_frames": 15,
+  "hand_z_mm": [
+    65.0,
+    110.0
+  ],
+  "ready_min_mm": 30.0,
+  "drop_v_mm_s": 400.0,
+  "drop_dz_mm": 40.0,
+  "min_impact_v_mm_s": 300.0,
+  "drop_height_mm": 150.0,
+  "impact_rise_mm": 6.0,
+  "impact_max_mm": 25.0,
+  "min_flight_s": 0.08,
+  "late_ok_s": 0.06,
+  "tilt_k": 0.5,
+  "tilt_max_deg": 3.0,
+  "lost_s": 0.4,
+  "rest_s": 0.6,
+  "end_s": 2.0,
+  "base_level": [
+    3.5,
+    0.5,
+    -4.2
+  ]
+}
