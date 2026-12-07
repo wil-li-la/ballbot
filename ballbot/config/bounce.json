@@ -52,5 +52,7 @@
   "steer_smooth": 0.5,
   "ramp_speed_mm_s": 70.0,
   "ramp_lag_s": 0.1,
-  "release_dz_mm": 30.0
+  "release_dz_mm": 30.0,
+  "ramp_period_s": 0.25,
+  "e_plain": 0.75
 }

@@ -72,6 +72,9 @@ DEFAULTS = {
     "ramp_speed_mm_s": 70.0,  # the plate's speed inside the wave, for the flight-time model and the
                               # "ball only rode the plate" test (recorded: 13 mm in 0.21 s)
     "release_dz_mm": 30.0,    # 3 frames going down by this much = released
+    "ramp_period_s": 0.25,    # the bounce period the wave settles at (needs ~107 mm/s of plate at e 0.84)
+    "e_plain": 0.75,          # flight after / flight before for an impact that got no push (rig: 0.27 s
+                              # after a 0.36 s fall-equivalent)
     "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
     "ramp_adapt": 0.5,        # share of each flight-time prediction error put into c
     # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
@@ -226,6 +229,7 @@ class Bouncer:
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
         self.steer_until = None
+        self._z_hold = 150.0                  # where the ball was held before the release, mm
         self._ramp_reset()
         lp = log_path or os.getenv("BALLBOT_BOUNCE_LOG", "/tmp/bounce.csv")
         self.log = open(lp, "w", buffering=1)
@@ -343,7 +347,21 @@ class Bouncer:
             tau, T_cur = t_last + self.T_pred, self.T_pred
         if tau is None:
             return ()
-        return (tau, tau + max(c["e"] * T_cur + self.ramp_c, c["min_flight_s"]))
+        return (tau, tau + self._period_after(T_cur))
+
+    def _period_after(self, T):
+        """Predicted duration of the flight after one that lasted T.
+
+        The rise must be commanded ~0.25 s before the impact it is for (camera 0.09 s, plate 0.1 s, half
+        the rise), which is before the previous impact has even been seen, so everything rests on this
+        prediction. "e T + c" with c adapted per bounce was off by +-40 ms on the rig (flights 0.27, 0.27,
+        0.18; 0.30, 0.18; ...), against a window of +-T/4 = 65 ms. A bounce that is being driven settles
+        at the wave's own period, so the prediction leans on that: half way between the last flight and
+        ramp_period_s. A ball that lands early or late inside the window is still pushed and is pulled
+        towards that period."""
+        c = self.cfg
+        T = min(max(T, 0.15), 0.38)
+        return c["ramp_period_s"] + 0.5 * (T - c["ramp_period_s"])
 
     def _ramp_height(self, now):
         """Commanded height: a square wave locked to the predicted impacts, sent ramp_lag_s early.
@@ -388,9 +406,13 @@ class Bouncer:
                 err = T_obs - self.T_made
                 self.ramp_c = min(max(self.ramp_c + c["ramp_adapt"] * err, 0.0), 0.1)
                 note = f" T={T_obs:.3f} pred={self.T_made:.3f} c={self.ramp_c:.3f}"
-            self.T_pred = c["e"] * T_obs + self.ramp_c
+            self.T_pred = self._period_after(T_obs)
         else:
-            self.T_pred = 2 * c["e"] * v_in / G                # the first impact gets no push
+            # The first impact gets no push. Its speed from the fit of the fall is not usable (frames of
+            # the hand: 2.3 m/s read for a 1.8 m/s fall, the flight predicted 0.40 s was 0.27 s), so it is
+            # bounded by the fall from where the ball was held.
+            v = min(v_in, math.sqrt(2 * G * max(self._z_hold, 40.0)))
+            self.T_pred = min(max(2 * c["e_plain"] * v / G, 0.18), 0.36)
         self.T_pred = max(self.T_pred, c["min_flight_s"])
         self.T_made = self.T_pred
         self._t_prev_impact = t_imp
@@ -549,6 +571,7 @@ class Bouncer:
                 f = self.flight
                 falling = len(f) >= 3 and f[-1][1] < f[-2][1] < f[-3][1] and f[-3][1] - f[-1][1] > c["release_dz_mm"]
                 if growing or falling or z < c["impact_max_mm"]:
+                    self._z_hold = max(p[1] for p in f)
                     self._set("FLIGHT", now, "ball falling")
                     self.event = "drop"
                     self.t_last_impact = None

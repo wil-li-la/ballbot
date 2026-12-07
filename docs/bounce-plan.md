@@ -151,6 +151,16 @@ against the time it was sent), empty plate.
   calibration's centre (`level_servo` in main.py); two restarts: ring centre within 0.4 px of the
   setpoint. Open: the loop needed ~6 deg of commanded tilt at 7.4 cm; whether "ring centred" is truly
   level has only the one check that a balanced ball had the ring at the same place (8.8 cm, 18:28).
+- **Rise not matching the landing (01:00, user's observation, confirmed).** Ten drops: 2-5 bounces.
+  The rise has to be commanded ~0.25 s before its impact (camera 0.09 s, plate 0.1 s, half the rise),
+  i.e. before the previous impact is even seen, so it rests entirely on the predicted flight times, and
+  those were off: the first flight from the fitted landing speed (0.40 s predicted, 0.27 s real: the
+  fit includes frames of the hand), the next ones from "e T + c" (+-40 ms against a +-65 ms window).
+  Now: first flight bounded by the fall from the hold height with e 0.75 (no push); later flights
+  predicted half way between the last one and the wave's own period (`ramp_period_s` 0.25). Simulation
+  at 27 frames/s, 110 mm drops: plate at full speed at impacts 2-4 in 8 of 8 runs for a real lag of
+  60 or 85 ms; a plate that only does 70 mm/s cannot hold a 0.25 s bounce (needs 107).
+  The ring tracker loses the ring during most flights (no real-plate trace in 9 of 10 attempts).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
