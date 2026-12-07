@@ -405,10 +405,11 @@ def capture():
 
 
 # Bounce mode: keep the last few seconds of camera frames in memory and write them to
-# /tmp/bounce_frames_<time>.npz when an attempt ends, to see offline what the detector saw.
+# ~/ballbot-frames/bounce_frames_<time>.npz when an attempt ends, to see offline what the detector saw.
 _bounce_frames = deque(maxlen=400)       # ~8 s at 50 Hz
 _bounce_prev_state = [None]
 DUMP_TRIGGER = Path("/tmp/dump_frames")
+FRAME_DIR = Path(os.getenv("BALLBOT_FRAME_DIR", str(Path.home() / "ballbot-frames")))
 
 
 def _dump_frames():
@@ -418,7 +419,12 @@ def _dump_frames():
         return
 
     def dump():
-        path = f"/tmp/bounce_frames_{int(time.time())}.npz"
+        # On disk, newest 40 only: /tmp is RAM on the Pi and 33 attempts (28 MB each) filled it
+        # (2026-12-07: "No space left on device", 78 MB of memory free while bouncing).
+        FRAME_DIR.mkdir(parents=True, exist_ok=True)
+        for old in sorted(FRAME_DIR.glob("bounce_frames_*.npz"))[:-39]:
+            old.unlink(missing_ok=True)
+        path = str(FRAME_DIR / f"bounce_frames_{int(time.time())}.npz")
         np.savez(path, t=np.array([i[0] for i in items]), frames=np.stack([i[1] for i in items]),
                  x=np.array([i[2] for i in items]), y=np.array([i[3] for i in items]),
                  valid=np.array([i[4] for i in items]), r=np.array([i[5] for i in items]),
@@ -428,7 +434,7 @@ def _dump_frames():
 
 
 def _record_bounce_frame(frame, x, y, valid):
-    """Bounce mode: keep the last ~8 s of camera frames in memory; write them to /tmp/bounce_frames_<time>.npz
+    """Bounce mode: keep the last ~8 s of camera frames in memory; write them to ~/ballbot-frames/bounce_frames_<time>.npz
     when an attempt ends or when /tmp/dump_frames appears (touch it), to see offline what the detector saw."""
     st = bouncer.state
     _bounce_frames.append((time.perf_counter(), frame, x, y, int(valid),
