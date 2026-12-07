@@ -1,7 +1,7 @@
 {
   "drive": "ramp",
-  "ramp_h_lo": 7.8,
-  "ramp_stroke_mm": 16.0,
+  "ramp_h_lo": 7.0,
+  "ramp_stroke_mm": 26.0,
   "ramp_adapt": 0.5,
   "sine_h_mid": 9.0,
   "sine_a_mm": 8.0,
@@ -50,6 +50,7 @@
     -4.2
   ],
   "steer_smooth": 0.5,
-  "ramp_speed_mm_s": 120.0,
-  "ramp_lag_s": 0.1
+  "ramp_speed_mm_s": 70.0,
+  "ramp_lag_s": 0.1,
+  "release_dz_mm": 30.0
 }

@@ -125,6 +125,19 @@ against the time it was sent), empty plate.
   the servos run flat out both ways. Simulation: plate at its full speed at every impact from the
   second on, sustained in 12 of 12 runs for a real lag of 85-110 ms, and still sustained at 90 mm/s;
   fails if the real lag is 60 ms (lag set too long).
+- **Square wave on the rig (23:20): why the push came at the third bounce.** Frame by frame, command
+  against ring: (1) the release was declared one bounce late. In flight the loop runs at ~27 frames/s
+  (36-40 ms), an 11 cm fall is 4 frames, and "4 growing frames" was satisfied at the first impact
+  itself; the real first flight was taken for the fall. (2) At that moment the wave sent the plate to
+  the bottom, so it was moving down (-33, -72 mm/s) at the real second impact, which lost height
+  (flight 0.18-0.20 s instead of ~0.26). The real third impact then got +59 / +69 mm/s. (3) Up, the
+  plate did 13 mm in 0.21 s (~60 mm/s) on a 16 mm command, starting ~30-50 ms after it; down it is
+  later and slower. (4) Real impacts were rejected as "no-lift" (the test assumed the plate does its
+  whole commanded travel), which threw the predictions.
+  Fixes: release = 3 frames going down by 30 mm; the plate waits at the bottom so its first move is
+  up; commanded travel 26 mm (7.0-9.6) so the servos do not slow near the ends; the no-lift test uses
+  the plate's real travel. Simulation at 27 frames/s: the plate is at full speed at the second impact
+  in 24 of 24 runs.
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

@@ -61,12 +61,16 @@ G = 9810.0  # mm/s^2
 DEFAULTS = {
     "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
-    "ramp_h_lo": 7.8,         # cm; bottom of the wave. The plate waits at the middle (lo + stroke / 2)
-    "ramp_stroke_mm": 16.0,   # the largest peak-to-peak travel (7.8-9.4 cm); less when the flight is short
+    "ramp_h_lo": 7.0,         # cm; bottom of the wave, and where the plate waits: its first move is then up
+    "ramp_stroke_mm": 26.0,   # commanded travel (7.0-9.6 cm), more than the plate does in half a period on
+                              # purpose: with a 16 mm command the servos slowed down near each end (60 mm/s
+                              # recorded) where the full 26 mm step ran at ~120
     "ramp_lag_s": 0.1,        # the plate is where it was told to be this much later: 78-92 ms measured with
                               # sines at 3-5 Hz, plus half a frame because the command changes once per frame.
                               # Simulation: 25 ms of error here halves the plate speed at impact.
-    "ramp_speed_mm_s": 120.0, # the plate's best speed (step response of the full stroke)
+    "ramp_speed_mm_s": 70.0,  # the plate's speed inside the wave, for the flight-time model and the
+                              # "ball only rode the plate" test (recorded: 13 mm in 0.21 s)
+    "release_dz_mm": 30.0,    # 3 frames going down by this much = released
     "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
     "ramp_adapt": 0.5,        # share of each flight-time prediction error put into c
     # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
@@ -301,7 +305,7 @@ class Bouncer:
 
     def _h_idle(self):
         if self.ramp:
-            return self.cfg["ramp_h_lo"] + 0.05 * self.cfg["ramp_stroke_mm"]
+            return self.cfg["ramp_h_lo"]
         return self.cfg["sine_h_mid"] if self.sine else self.cfg["h_base"]
 
     # ---- ramp drive ----
@@ -354,7 +358,7 @@ class Bouncer:
         c = self.cfg
         mid = c["ramp_h_lo"] + 0.05 * c["ramp_stroke_mm"]
         if not self.ramp_targets:
-            return mid
+            return c["ramp_h_lo"]
         t = now + c["ramp_lag_s"]                              # when the plate will be where it is told now
         marks = sorted(([self.t_last_impact] if self.t_last_impact is not None else []) + list(self.ramp_targets))
         T = max(self.ramp_targets[1] - self.ramp_targets[0], c["min_flight_s"])
@@ -399,7 +403,7 @@ class Bouncer:
         """How far (mm) the plate itself can raise a ball that rides on it."""
         c = self.cfg
         if self.ramp:
-            return 2.0 * getattr(self, "_wave_A", 0.5 * c["ramp_stroke_mm"])
+            return min(c["ramp_stroke_mm"], 0.5 * c["ramp_speed_mm_s"] * (self.T_pred or 0.25))
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
     def _learn_level(self, pid_cmd, xm, ym):
@@ -537,7 +541,13 @@ class Bouncer:
                 # 4 frames, each bigger, +25 % overall (a 15 cm fall grows ~40 % in 4 frames near the
                 # plate; a hand's or fist's radius jitters but does not grow steadily)
                 growing = len(rs) == 4 and all(b > a for a, b in zip(rs, rs[1:])) and rs[-1] > 1.25 * rs[0]
-                if growing or z < c["impact_max_mm"]:
+                # ... or 3 frames going down by release_dz_mm. At ~27 frames/s a 11 cm fall is 4 frames
+                # long: waiting for 4 growing ones declared the drop at the first impact itself, the
+                # real first flight was then taken for the fall, and the plate's first push came at the
+                # third impact (recorded 2026-12-07 23:20; the user saw exactly that).
+                f = self.flight
+                falling = len(f) >= 3 and f[-1][1] < f[-2][1] < f[-3][1] and f[-3][1] - f[-1][1] > c["release_dz_mm"]
+                if growing or falling or z < c["impact_max_mm"]:
                     self._set("FLIGHT", now, "ball falling")
                     self.event = "drop"
                     self.t_last_impact = None
