@@ -284,6 +284,27 @@ def plate_cols():
     return f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.2f}"
 
 
+# The tilt that levels the plate at each height (tools/levelmap.py; the servo offsets do it at 8.26 cm only).
+LEVEL_MAP_PATH = REPO_ROOT / "config" / "level_map.json"
+level_rows = []
+if LEVEL_MAP_PATH.exists():
+    level_rows = sorted(json.loads(LEVEL_MAP_PATH.read_text())["rows"])
+    print(f"[LEVEL] {len(level_rows)} heights from {LEVEL_MAP_PATH.name}", flush=True)
+
+
+def level_at(h):
+    """(ux, uy) to add to a command at plate height h cm: linear between the measured heights."""
+    if not level_rows:
+        return 0.0, 0.0
+    if h <= level_rows[0][0]:
+        return level_rows[0][1], level_rows[0][2]
+    for a, b in zip(level_rows, level_rows[1:]):
+        if h <= b[0]:
+            k = (h - a[0]) / (b[0] - a[0])
+            return a[1] + k * (b[1] - a[1]), a[2] + k * (b[2] - a[2])
+    return level_rows[-1][1], level_rows[-1][2]
+
+
 # Tilt commands sent, as (time, ux, uy): sin(tilt) along the commanded downhill direction, image axes.
 cmd_hist = []
 
@@ -358,6 +379,15 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
         if not balancing:
             PID.sum_err_x = PID.sum_err_y = 0.0     # no integral wind-up while the ball is held or flying
+    if bouncer is None:
+        err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
+        speed = math.hypot(*vel_mm) if vel_mm is not None else None
+        h = kicker.height(now, err_mm, speed)
+    cmd_hist.append((now, ux, uy))                 # the commanded lean of the plate, for the predictor
+    while len(cmd_hist) > 2 and cmd_hist[1][0] < now - latency["s"] - 0.05:
+        cmd_hist.pop(0)
+    lx, ly = level_at(h)                           # ... plus what it takes to be level at this height
+    ux, uy = ux + lx, uy + ly
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
     if s > s_max:
@@ -366,13 +396,6 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     # The kinematics take phi = the side to lower in their own frame (servo s2 / channel 15 at 0 deg, s1 at 120,
     # s3 at 240), which is the image direction minus rotation_deg.
     phi = (math.degrees(math.atan2(uy, ux)) - cam.rotation_deg) % 360.0 if s > 1e-6 else 0.0
-    cmd_hist.append((now, ux, uy))
-    while len(cmd_hist) > 2 and cmd_hist[1][0] < now - latency["s"] - 0.05:
-        cmd_hist.pop(0)
-    if bouncer is None:
-        err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
-        speed = math.hypot(*vel_mm) if vel_mm is not None else None
-        h = kicker.height(now, err_mm, speed)
     if trace_file is not None:
         v = vel or (0.0, 0.0)
         trace_file.write(f"{time.perf_counter():.4f},{int(valid)},{raw_x},{raw_y},{x:.2f},{y:.2f},"
