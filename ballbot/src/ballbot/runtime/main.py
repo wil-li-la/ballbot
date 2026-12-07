@@ -225,6 +225,28 @@ if os.environ.get("BALLBOT_AUTOCAL", "1") == "1":
 # State
 x, y = cam.center
 x_t, y_t = cam.center   # plate centre in the camera frame
+# Live levelling (bounce mode, plate empty and waiting): the ring's centre is held on the centre the
+# calibration measured, by tilting. The plate's rest attitude is not repeatable (lost motion in each
+# leg: level-commanded, its ring centre landed anywhere within +-4 px = +-1.4 deg from one start to the
+# next even when always arriving from below, and 15 px without that), so no stored offset can level it.
+LEVEL_REF = ((cam.plate.cx, cam.plate.cy) if (cam.plate is not None and cam.plate.valid) else tuple(cam.center))
+LEVEL_PX_PER_UNIT = 165.0   # ring centre px per unit sin(tilt): 154-172 measured by the startup calibration
+level_live = [0.0, 0.0]
+
+
+def level_servo(valid):
+    """One step of the levelling loop; returns the tilt (ux, uy) it holds."""
+    p = cam.plate
+    if (bouncer is not None and bouncer.state in ("WAIT", "END") and not valid
+            and p is not None and p.valid):
+        ex, ey = p.cx - LEVEL_REF[0], p.cy - LEVEL_REF[1]
+        if math.hypot(ex, ey) < 30.0:                   # a tilt towards image u moves the ring by +gain * u
+            level_live[0] -= 0.1 * ex / LEVEL_PX_PER_UNIT
+            level_live[1] -= 0.1 * ey / LEVEL_PX_PER_UNIT
+            n = math.hypot(*level_live)
+            if n > 0.12:
+                level_live[0], level_live[1] = level_live[0] * 0.12 / n, level_live[1] * 0.12 / n
+    return level_live
 
 # Moving setpoint (centre hold / circle runs), driven by config/trajectory.json or GET /circle
 traj = Trajectory(os.getenv("BALLBOT_TRAJ", str(REPO_ROOT / "config" / "trajectory.json")),
@@ -390,7 +412,8 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     while len(cmd_hist) > 2 and cmd_hist[1][0] < now - latency["s"] - 0.05:
         cmd_hist.pop(0)
     lx, ly = level_at(h)                           # ... plus what it takes to be level at this height
-    ux, uy = ux + lx, uy + ly
+    vx_, vy_ = level_servo(valid)                  # ... and what the camera says is still missing
+    ux, uy = ux + lx + vx_, uy + ly + vy_
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
     if s > s_max:

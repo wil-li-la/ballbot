@@ -61,11 +61,11 @@ G = 9810.0  # mm/s^2
 DEFAULTS = {
     "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
-    "ramp_h_lo": 7.0,         # cm; bottom of the wave, and where the plate waits: its first move is then up
-    "ramp_stroke_mm": 23.0,   # commanded travel (7.0-9.3 cm; above that the plate cannot be levelled: the
-                              # linkage allows less tilt than it leans), more than the plate does in half a period on
-                              # purpose: with a 16 mm command the servos slowed down near each end (60 mm/s
-                              # recorded) where the full 26 mm step ran at ~120
+    "ramp_h_lo": 7.4,         # cm; bottom of the wave, and where the plate waits: its first move is then up.
+                              # (At 7.0 the ring is too big for the frame and the tracker loses it.)
+    "ramp_stroke_mm": 19.0,   # commanded travel (7.4-9.3 cm; above that the plate cannot be levelled), more
+                              # than the plate does in half a period on purpose: with a 16 mm command the
+                              # servos slowed down near each end (60 mm/s recorded)
     "ramp_lag_s": 0.1,        # the plate is where it was told to be this much later: 78-92 ms measured with
                               # sines at 3-5 Hz, plus half a frame because the command changes once per frame.
                               # Simulation: 25 ms of error here halves the plate speed at impact.
