@@ -54,6 +54,13 @@ against the time it was sent), empty plate.
   second frame is skipped. (5) The frame is 150 px tall and the plate ring is taller: a ball near the
   top or bottom edge of the plate leaves the picture.
 - Settings after that: sine 9.0 cm, 8 mm, 5 Hz (needs 85 mm/s at e 0.84; ~120 available).
+- **Drive "ramp" (default since 19:00; the user's idea).** Anchor on impacts instead of running a sine
+  from the hand: each impact predicts the next (T_next = e T + c, c corrected by each prediction's own
+  error), and the plate rises at a steady speed through a 0.12 s window centred on the predicted
+  impact, so the timing only has to be right to within the window and the push per bounce is constant.
+  Simulation (plate lag 85 ms, camera 90 ms late, 40 fps, radius noise): 20+ bounces in 6 s when the
+  plate follows the commanded 92 mm/s; when it only reaches 0.67 of it the bounces shrink until a
+  flight is shorter than rise + return (9-16 bounces). Not yet tried on the rig.
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

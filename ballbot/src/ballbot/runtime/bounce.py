@@ -17,7 +17,18 @@ Physics (docs/bounce-plan.md):
   - Steering (mirror law): at the kick, tilt the plate so the impact changes the horizontal velocity
     from v_h to v_des = k (centre - landing point) / T_next: tilt ~ |dv| / ((1 + e) v_in), towards dv.
 
-Two drives (bounce.json "drive"):
+Three drives (bounce.json "drive"):
+  - "ramp" (default): anchored on impacts. Nothing moves until the ball is falling. Each impact (the
+    moment the ball looks biggest) gives the time of the next one: next = this + flight time, where the
+    flight time comes from the fall before the first impact and, from then on, from the measured time
+    between impacts (T_next = e T + c, c corrected after every bounce by the prediction's own error, so
+    the estimate improves bounce by bounce). Around each predicted impact the plate rises at a steady
+    speed for ramp_window_s: wherever in that window the ball lands, the plate is moving up at about
+    the same speed, so the timing only has to be right to within the window. The speed added per bounce
+    is then constant and the bounce height settles by itself: v_in -> u (1 + e) / (1 - e).
+    The plate needs ramp_lag_s + window / 2 of warning, and an impact is only seen ~0.13 s after it
+    happened, so while a ball is coming down its landing time is also taken from the fall itself (the
+    fit of this flight), and the rise for the impact after that is scheduled from the prediction.
   - "sine" (default): the plate heaves open loop, h = sine_h_mid + sine_a_mm sin(2 pi sine_f_hz t), from
     READY on. A periodic command makes the 0.2-0.3 s between seeing the ball and the plate moving
     irrelevant: a ball dropped from about g / (8 f^2) locks onto the plate's period by itself when the
@@ -49,7 +60,14 @@ from pathlib import Path
 G = 9810.0  # mm/s^2
 
 DEFAULTS = {
-    "drive": "sine",          # "sine" = open-loop sinusoidal heave, "kick" = event-timed kicks
+    "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
+                              # heave, "kick" = event-timed kicks
+    "ramp_h_lo": 8.3,         # cm; the plate waits here (it does not follow commands below ~8.2)
+    "ramp_stroke_mm": 11.0,   # commanded rise (to 9.4 cm)
+    "ramp_window_s": 0.12,    # the rise lasts this long, centred on the predicted impact: 92 mm/s commanded
+    "ramp_lag_s": 0.085,      # the plate's motion lags its command by this (measured 70-90 ms at 3-7 Hz)
+    "ramp_follow": 0.8,       # plate speed / commanded speed during the rise (first guess; c adapts anyway)
+    "ramp_adapt": 0.5,        # share of each flight-time prediction error put into c
     # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
     # command only above ~8.2 cm (below, it barely moves and not repeatably), so the sine sits at 8.8.
     # Real / commanded amplitude 0.75, 0.60, 0.51, 0.39, 0.33 and lag 99, 123, 140, 155, 171 deg at
@@ -82,9 +100,10 @@ DEFAULTS = {
                               # time: 0.30 s between two impacts = apex 110 mm, which read 71 mm with D 60
     "r_rest_px": 23.1,        # image radius of the ball resting on the plate at h_base
     "optical_center_px": [133.5, 75.0],
-    "ready_frames": 15,       # frames the held ball is seen steadily before "OK - release"
-    "hand_z_mm": [85.0, 175.0],  # the ball held in the fingertips is this high: image radius 7.3-11 px
-                              # (measured 7.8-11.9; a fist reads 12-16)
+    "ready_frames": 3,        # frames a ball in the air is seen before READY (the ramp drive moves nothing
+                              # until the ball falls, so READY only needs "there is a ball up there")
+    "hand_z_mm": [40.0, 250.0],  # a ball this high above the plate may start an attempt (image radius
+                              # ~6-15 px; held in the fingertips at ~15 cm it measured 7.8-11.9)
     "ready_min_mm": 30.0,     # "in the air" = this high
     "drop_v_mm_s": 400.0,     # falling faster than this (6-frame slope) = released
     "drop_dz_mm": 40.0,       # ... and this far below where it was held (z noise ~ +-10 mm at 15 cm)
@@ -201,6 +220,7 @@ class Bouncer:
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
         self.steer_until = None
+        self._ramp_reset()
         lp = log_path or os.getenv("BALLBOT_BOUNCE_LOG", "/tmp/bounce.csv")
         self.log = open(lp, "w", buffering=1)
         self.log.write("t,state,valid,x,y,r,z,xmm,ymm,h,ux,uy,t_next,kick_cmd_t,count,event,t_meas\n")
@@ -274,8 +294,76 @@ class Bouncer:
     def sine(self):
         return self.cfg["drive"] == "sine"
 
+    @property
+    def ramp(self):
+        return self.cfg["drive"] == "ramp"
+
     def _h_idle(self):
+        if self.ramp:
+            return self.cfg["ramp_h_lo"]
         return self.cfg["sine_h_mid"] if self.sine else self.cfg["h_base"]
+
+    # ---- ramp drive ----
+    def _ramp_reset(self):
+        c = self.cfg
+        u = c["ramp_follow"] * c["ramp_stroke_mm"] / c["ramp_window_s"]
+        self.ramp_c = 2 * (1 + c["e"]) * u / G     # flight time a rise adds: T_next = e T + c
+        self.T_pred = None                         # predicted duration of the flight now under way
+        self.T_made = None                         # ... as predicted before it started (to score it)
+        self.ramp_targets = ()
+        self._t_prev_impact = None
+
+    def _ramp_predict(self, now):
+        """Predicted times of the coming impact and of the one after it."""
+        c = self.cfg
+        t_last = self.t_last_impact
+        tau = T_cur = None
+        # the fall itself, once the ball is clearly coming down: where this parabola meets the plate
+        if len(self.flight) >= 4:
+            fit = _fit_flight(self.flight[-8:])
+            if fit is not None:
+                v_now = fit[2] - G * (self.flight[-1][0] - fit[0])
+                t_fit = _landing_time(fit, 0.0)
+                if v_now < -150.0 and t_fit is not None and (t_last is None or t_fit > t_last + c["min_flight_s"]):
+                    tau = t_fit
+                    # this flight's duration: since the last impact, or (first fall) as if from a bounce
+                    T_cur = (tau - t_last) if t_last is not None else 2 * (G * (tau - fit[0]) - fit[2]) / G
+        if tau is None and t_last is not None and self.T_pred is not None:
+            tau, T_cur = t_last + self.T_pred, self.T_pred
+        if tau is None:
+            return ()
+        return (tau, tau + max(c["e"] * T_cur + self.ramp_c, c["min_flight_s"]))
+
+    def _ramp_height(self, now):
+        """Commanded height: for each predicted impact, rise by ramp_stroke_mm over ramp_window_s centred
+        on it (as the plate will move, i.e. commanded ramp_lag_s earlier), then drop back."""
+        c = self.cfg
+        W = c["ramp_window_s"]
+        up = 0.0
+        for tau in self.ramp_targets:
+            s = now - (tau - c["ramp_lag_s"] - 0.5 * W)
+            if 0.0 <= s <= W + 0.02:
+                up = max(up, min(s / W, 1.0))
+        return c["ramp_h_lo"] + 0.1 * c["ramp_stroke_mm"] * up
+
+    def _ramp_impact(self, t_imp, v_in):
+        """An impact was seen: score the last prediction, predict this flight."""
+        c = self.cfg
+        note = ""
+        if self._t_prev_impact is not None:
+            T_obs = t_imp - self._t_prev_impact
+            if self.T_made is not None:
+                err = T_obs - self.T_made
+                self.ramp_c = min(max(self.ramp_c + c["ramp_adapt"] * err, 0.0), 0.1)
+                note = f" T={T_obs:.3f} pred={self.T_made:.3f} c={self.ramp_c:.3f}"
+            self.T_pred = c["e"] * T_obs + self.ramp_c
+        else:
+            up = any(abs(t_imp - tau) <= 0.5 * c["ramp_window_s"] for tau in self.ramp_targets)
+            self.T_pred = 2 * c["e"] * v_in / G + (self.ramp_c if up else 0.0)
+        self.T_pred = max(self.T_pred, c["min_flight_s"])
+        self.T_made = self.T_pred
+        self._t_prev_impact = t_imp
+        return note + f" next={self.T_pred:.3f}"
 
     def _h_sine(self, now):
         c = self.cfg
@@ -284,6 +372,8 @@ class Bouncer:
     def _plate_travel(self):
         """How far (mm) the plate itself can raise a ball that rides on it."""
         c = self.cfg
+        if self.ramp:
+            return c["ramp_stroke_mm"]
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
     def _learn_level(self, pid_cmd, xm, ym):
@@ -429,7 +519,8 @@ class Bouncer:
                     self.z_max = None
                     self.plan = None
                     self.steer_until = None
-                    if not self.sine:
+                    self._ramp_reset()
+                    if c["drive"] == "kick":
                         self._predict_descent(now)
             else:
                 self._r_hist = []
@@ -485,15 +576,17 @@ class Bouncer:
                                 # the plate would be later in its cycle than wanted -> delay the sine
                                 self.t_sine0 += k * err / (360.0 * c["sine_f_hz"])
                                 self.event += f" shift={k * err:.0f}"
+                        if self.ramp:
+                            self.event += self._ramp_impact(t_imp, v_in)
                         print(f"[BOUNCE] #{idx} {self.event}", flush=True)
                         self.message = f"bounces: {self.count}"
                         self.flight = [p for p in self.flight if p[0] > t_imp]
                         self.xy = [p for p in self.xy if p[0] > t_imp]
                         self.z_min = None
                         self.z_max = z
-                        if self.sine:
-                            # next impact one period on; steer for it now and hold through the flight
-                            T = 1.0 / c["sine_f_hz"]
+                        if self.sine or self.ramp:
+                            # steer for the next impact now and hold the tilt through the flight
+                            T = self.T_pred if self.ramp else 1.0 / c["sine_f_hz"]
                             self.plan = {"idx": idx + 1, "t": t_imp + T, "v_in": 0.5 * G * T, "kick": False, "cmd": None}
                             self.kick_u = self._steer(now)
                             self.steer_until = now + 1.5 * T
@@ -502,7 +595,7 @@ class Bouncer:
                     else:
                         self.z_min = (tm, z)                    # noise / resting / riding the plate: not an impact
                         self.z_max = z
-                if not impact and not self.sine:
+                if not impact and c["drive"] == "kick":
                     self._predict_descent(now)
                 # stopped bouncing: low for rest_s
                 n_rest = int(c["rest_s"] * 50)
@@ -523,7 +616,13 @@ class Bouncer:
                 else:
                     self.event = (self.event + " " if self.event else "") + f"kick#{p['idx']} skipped (late)"
                     self._plan_from(p["t"], p["v_in"], p["idx"], False)
-            if self.sine:
+            if self.ramp:
+                if self.state == "FLIGHT":
+                    self.ramp_targets = self._ramp_predict(now)
+                    h = self._ramp_height(now)
+                    if self.steer_until is not None and now < self.steer_until:
+                        ux, uy = self.kick_u
+            elif self.sine:
                 if self.state == "FLIGHT":
                     h = self._h_sine(now)
                     if self.steer_until is not None and now < self.steer_until:
@@ -581,7 +680,10 @@ class Bouncer:
         dt = max(self.t_next - self.xy[-1][0], 0.0)              # from the last sample's own time
         lx, ly = px + vx * dt, py + vy * dt                      # predicted landing point, mm from centre
         # the flight after that landing: one sine period, or the target height's flight time
-        T = 1.0 / c["sine_f_hz"] if self.sine else 2 * math.sqrt(2 * G * c["target_apex_mm"]) / G
+        if self.ramp:
+            T = c["e"] * (self.T_pred or 0.2) + self.ramp_c
+        else:
+            T = 1.0 / c["sine_f_hz"] if self.sine else 2 * math.sqrt(2 * G * c["target_apex_mm"]) / G
         vdx, vdy = -c["tilt_k"] * lx / T, -c["tilt_k"] * ly / T
         dvx, dvy = vdx - vx, vdy - vy
         v_in = (self.plan or {}).get("v_in") or 1000.0
