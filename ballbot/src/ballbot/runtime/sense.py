@@ -12,6 +12,10 @@ Positions are in mm on the plate plane relative to the plate centre, corrected f
 ball's image is pulled towards the optical axis). Height is z = D (r_rest / r - 1) from the image radius,
 the same formula bounce mode uses; outside bounce mode r_rest is learnt here from a steady second of
 radii (the ball is then resting on the plate; a ball held perfectly still in the hand would fool it).
+
+Frames without the ball are bridged, for up to PRED_MAX_S, by where the ball's own motion puts it: a
+straight line sideways and, when it was in the air, free fall (with one bounce at the plate). That is a
+prediction, drawn faint, and it never counts as "seen".
 """
 from collections import deque
 
@@ -20,7 +24,8 @@ import numpy as np
 
 NAN = float("nan")
 # columns of a row
-T, AGE, VALID, HIT, XM, YM, XF, YF, Z, R = range(10)
+T, AGE, VALID, HIT, XM, YM, XF, YF, Z, R, XP, YP, ZP = range(13)
+NCOL = 13
 
 
 class SenseMonitor:
@@ -30,6 +35,11 @@ class SenseMonitor:
     JUMP_XY_MM_S = 1500.0     # a rolling or bouncing ball here stays well under 1 m/s sideways
     JUMP_Z_MM_S = 4000.0      # a 15 cm drop lands at 1.7 m/s; radius noise gives up to ~0.5 m/s
     XY_STEPS = (5.0, 10.0, 20.0, 40.0, 80.0)
+    PRED_MAX_S = 0.4          # predict through gaps up to this long
+    PRED_FIT_S = 0.15         # ... from the measurements of this long before the gap (3 to 6 of them)
+    AIR_MM = 12.0             # above this the ball is taken to be in free fall
+    G = 9810.0                # mm/s^2
+    E = 0.8                   # restitution used when a prediction runs through an impact
 
     def __init__(self, D_mm, r_rest_px, optical_center_px):
         self.D = float(D_mm)
@@ -42,6 +52,8 @@ class SenseMonitor:
         self._run_t0 = None                      # when the current reported track began
         self._prev = None                        # last raw detection (t, xm, ym, z)
         self._scale_i = 1
+        self._hist = deque(maxlen=6)             # last reported (t, x, y, z) mm
+        self._fit = None                         # motion fitted at the start of the current gap
 
     # ------------------------------------------------------------------ recording
     def _plane(self, x, y, z, mm_per_px, center):
@@ -81,8 +93,48 @@ class SenseMonitor:
             if self.rows and self.rows[-1][T] - self._run_t0 < self.SHORT_TRACK_S:
                 self.events.append((t, "short"))
             self._run_t0 = None
+        xp = yp = zp = NAN
+        if valid and z is not None and xf == xf:
+            self._hist.append((t, xf, yf, z))
+            self._fit = None
+        else:
+            if self._fit is None:
+                self._fit = self._fit_motion() or False
+            if self._fit:
+                xp, yp, zp = self._predict(t)
         self.rows.append((t, (t_done - t) * 1e3, float(valid), float(det is not None), xm, ym, xf, yf,
-                          NAN if self.z is None else self.z, NAN if r is None else r))
+                          NAN if self.z is None else self.z, NAN if r is None else r, xp, yp, zp))
+
+    def _fit_motion(self):
+        h = [p for p in self._hist if self._hist[-1][0] - p[0] <= self.PRED_FIT_S]
+        if len(h) < 3:
+            return None
+        a = np.array(h)
+        t0 = a[-1, 0]
+        tt = a[:, 0] - t0
+        A = np.column_stack([np.ones_like(tt), tt])
+        cx = np.linalg.lstsq(A, a[:, 1], rcond=None)[0]
+        cy = np.linalg.lstsq(A, a[:, 2], rcond=None)[0]
+        air = a[-1, 3] > self.AIR_MM
+        if air:                                   # z = z0 + v t - g t^2 / 2
+            cz = np.linalg.lstsq(A, a[:, 3] + 0.5 * self.G * tt * tt, rcond=None)[0]
+        else:
+            cz = (float(np.median(a[:, 3])), 0.0)
+        return t0, cx, cy, cz, air
+
+    def _predict(self, t):
+        t0, cx, cy, cz, air = self._fit
+        d = t - t0
+        if d > self.PRED_MAX_S:
+            return NAN, NAN, NAN
+        z = cz[0]
+        if air:
+            z = cz[0] + cz[1] * d - 0.5 * self.G * d * d
+            if z < 0.0:                           # it has reached the plate: one bounce
+                th = (cz[1] + np.sqrt(cz[1] ** 2 + 2 * self.G * max(cz[0], 0.0))) / self.G
+                v = self.E * (self.G * th - cz[1])
+                z = max(v * (d - th) - 0.5 * self.G * (d - th) ** 2, 0.0)
+        return cx[0] + cx[1] * d, cy[0] + cy[1] * d, z
 
     def _learn_rest(self, r):
         self._rest_r.append(r)
@@ -95,7 +147,7 @@ class SenseMonitor:
     def stats(self, a=None):
         """Numbers over the last WINDOW_S (a = rows as an array, newest last)."""
         if a is None:
-            a = np.array(self.rows, dtype=float).reshape(-1, 10)
+            a = np.array(self.rows, dtype=float).reshape(-1, NCOL)
         if len(a) < 3:
             return None
         now = a[-1, T]
@@ -136,7 +188,7 @@ class SenseMonitor:
         img = np.full((H, w, 3), 24, np.uint8)
         font = cv2.FONT_HERSHEY_SIMPLEX
         put = lambda s, x, y, col=(230, 230, 230), sc=0.4: cv2.putText(img, s, (x, y), font, sc, col, 1, cv2.LINE_AA)
-        a = np.array(self.rows, dtype=float).reshape(-1, 10)
+        a = np.array(self.rows, dtype=float).reshape(-1, NCOL)
         st = self.stats(a)
         if st is None:
             put("SENSE  waiting for frames", 6, 13)
@@ -168,6 +220,8 @@ class SenseMonitor:
                 cv2.line(img, (int(xpix(te)), 46), (int(xpix(te)), 51),
                          (255, 0, 255) if k == "jump" else (0, 140, 255), 1)
 
+        gap_s = max(0.05, 2.5 * float(np.median(np.diff(t)))) if len(t) > 2 else 0.07
+
         def chart(i, lo, hi, title, dots=(), lines=(), zero=None, vmarks=()):
             y0, y1 = TOP + i * (CH + 4), TOP + i * (CH + 4) + CH
             cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
@@ -189,14 +243,14 @@ class SenseMonitor:
                 if ok.sum() < 2:
                     continue
                 pts = np.stack([tx[ok], ypix(a[ok, c_i])], axis=1).astype(np.int32)
-                parts = np.split(pts, np.where(np.diff(t[ok]) > 0.07)[0] + 1)     # a gap = not seen
+                parts = np.split(pts, np.where(np.diff(t[ok]) > gap_s)[0] + 1)    # a gap = not seen
                 cv2.polylines(img, [p for p in parts if len(p) > 1], False, c, 1, cv2.LINE_AA)
             put(title, 4, y0 + 12, (170, 170, 170), 0.36)
             put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
             put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
 
         # x and y share one scale that follows the data in steps (and only shrinks with some margin)
-        xy = a[:, [XM, YM, XF, YF]]
+        xy = a[:, [XF, YF]]
         m = float(np.nanmax(np.abs(xy))) if np.isfinite(xy).any() else 0.0
         S = self.XY_STEPS
         while self._scale_i < len(S) - 1 and m > S[self._scale_i]:
@@ -205,10 +259,10 @@ class SenseMonitor:
             self._scale_i -= 1
         s = S[self._scale_i]
         grey = (120, 120, 120)
-        chart(0, -s, s, "ball x mm from the plate centre (dots = each detection, line = filtered)",
-              dots=[(XM, grey)], lines=[(XF, (0, 165, 255))], zero=0.0)
-        chart(1, -s, s, "ball y mm", dots=[(YM, grey)], lines=[(YF, (255, 200, 0))], zero=0.0)
+        chart(0, -s, s, "ball x mm from centre (grey = raw, faint = predicted while not seen)",
+              dots=[(XM, grey), (XP, (0, 90, 140))], lines=[(XF, (0, 165, 255))], zero=0.0)
+        chart(1, -s, s, "ball y mm", dots=[(YM, grey), (YP, (140, 110, 0))], lines=[(YF, (255, 200, 0))], zero=0.0)
         chart(2, -10.0, 200.0, "ball height mm" + ("   white = impact seen, magenta = predicted" if marks else ""),
-              lines=[(Z, (0, 255, 0))], dots=[(Z, (0, 255, 0))], zero=0.0, vmarks=marks)
+              lines=[(Z, (0, 255, 0))], dots=[(Z, (0, 255, 0)), (ZP, (0, 130, 0))], zero=0.0, vmarks=marks)
         chart(3, 0.0, 150.0, "latency ms: exposure -> detection done, each frame", lines=[(AGE, (255, 255, 255))])
         return img

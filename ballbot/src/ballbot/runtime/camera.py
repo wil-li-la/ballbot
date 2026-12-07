@@ -82,7 +82,9 @@ class Camera:
 
         # "shape": round outline only (edges + RANSAC circle fit); "hough": plain HoughCircles;
         # "dark": the original black-ball mask
-        if detector not in ("shape", "hough", "dark"):
+        # "color": the orange ball by its colour (bounce mode only, by the user's decision of 2026-12-08;
+        # balance and circle find the ball by shape alone)
+        if detector not in ("shape", "hough", "dark", "color"):
             raise ValueError(f"unknown detector {detector!r}")
         self.detector = detector
         self.debug = False
@@ -144,6 +146,17 @@ class Camera:
         # before it is rounded to whole pixels
         self.last_det = None
         self.last_xy = None
+        # "color" detector: HSV ranges of the ball, measured 2026-12-08 on recorded drops. 55,000 ball
+        # pixels (inside the shape detector's circles): H 11-18 (2-98 %), S 210-255 (10-90 %), V 60-153.
+        # 133,000 hand and background pixels: H mostly 5-13 with S < 160; only ~0.3 % of them fall in
+        # H 13-19 with S >= 160. So "core" finds the ball and nothing else, but loses the ball's rim
+        # (pixels mixed with the background); "rim" takes those back, next to the core only.
+        hsv = geo.get("ball_hsv", {"core": [[11, 160, 50], [20, 255, 255]], "rim": [[8, 90, 40], [22, 255, 255]]})
+        self.ball_hsv_core = [np.array(v, np.uint8) for v in hsv["core"]]
+        self.ball_hsv_rim = [np.array(v, np.uint8) for v in hsv["rim"]]
+        self.last_fill = None            # blob area / fitted disc area: ~1 = whole ball, less = partly hidden
+        self.color_confirm = 2           # consecutive frames with the ball before it is reported
+        self._color_n = 0
         self.acquire_support = 0.7       # stricter arc support to start a new track
         self.confirm_frames = 3          # consecutive detections before the track is reported
         # accepted radius vs the recent median; bounce mode widens it (a ball 15 cm up looks ~half the size)
@@ -257,6 +270,8 @@ class Camera:
             return self.coordinate_shape(image)
         if self.detector == "hough":
             return self.coordinate_hough(image)
+        if self.detector == "color":
+            return self.coordinate_color(image)
         return self.coordinate_dark(image)
 
     # ------------------------------------------------------------------
@@ -364,6 +379,77 @@ class Camera:
         fx = min(max(float(self._kf_s[0]), 0.0), w - 1.0)
         fy = min(max(float(self._kf_s[1]), 0.0), h - 1.0)
         return self._report((fx, fy, best[2]), "shape")
+
+    # ------------------------------------------------------------------
+    # "color": the biggest ball-coloured blob, and a circle fitted to its outline.
+    # No search window, no gates and no dependence on what the ball is doing (rolling, held, flying):
+    # the 2026-12-08 replay of recorded drops showed the shape detector's circle finder had the free
+    # ball in every frame, and that every loss came from gates switched by the bounce state machine.
+    # The circle is fitted to the outline points on the blob's convex hull only, so fingers covering
+    # part of the ball (bites out of the blob) and the frame edge cutting it do not shrink the radius.
+    # ------------------------------------------------------------------
+    def coordinate_color(self, image):
+        now = self.frame_t
+        h, w = image.shape[:2]
+        self._dbg_window = None
+        det = self._color_circle(image)
+        self.last_det = det
+        if det is None:
+            self._color_n = 0
+            self._kf_predict(now)                 # lets the track time out
+            return self._report(None, "color")
+        cx, cy, r = det
+        pred = self._kf_predict(now)
+        if pred is not None and math.hypot(cx - pred[0], cy - pred[1]) > 3.0 * self.gate_px:
+            self._kf_s = None                     # a bounce or a throw, not rolling: start the filter again
+        self._kf_update(cx, cy, now)
+        self._last_meas_xy = (cx, cy)
+        self._color_n += 1
+        if self._color_n < self.color_confirm:
+            return self._report(None, "color")
+        fx = min(max(float(self._kf_s[0]), 0.0), w - 1.0)
+        fy = min(max(float(self._kf_s[1]), 0.0), h - 1.0)
+        return self._report((fx, fy, r), "color")
+
+    def _color_circle(self, image):
+        """(x, y, r) of the ball in the frame, or None."""
+        h, w = image.shape[:2]
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        core = cv2.inRange(hsv, *self.ball_hsv_core)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+        if n < 2:
+            return None
+        k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        if stats[k, cv2.CC_STAT_AREA] < 0.4 * math.pi * self.ball_min_r ** 2:
+            return None
+        # the ball = its core blob plus the rim-coloured pixels within 2 px of it, worked out in the
+        # blob's bounding box only
+        m = 3
+        x0, y0 = max(0, int(stats[k, cv2.CC_STAT_LEFT]) - m), max(0, int(stats[k, cv2.CC_STAT_TOP]) - m)
+        x1 = min(w, int(stats[k, cv2.CC_STAT_LEFT] + stats[k, cv2.CC_STAT_WIDTH]) + m)
+        y1 = min(h, int(stats[k, cv2.CC_STAT_TOP] + stats[k, cv2.CC_STAT_HEIGHT]) + m)
+        blob = (labels[y0:y1, x0:x1] == k).astype(np.uint8)
+        grown = cv2.dilate(blob, np.ones((5, 5), np.uint8))
+        blob = blob | (grown & (cv2.inRange(hsv[y0:y1, x0:x1], *self.ball_hsv_rim) > 0))
+        area = float(blob.sum())
+        cs, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        c = max(cs, key=len)
+        hull = cv2.convexHull(c)[:, 0, :].astype(np.float64)
+        px, py = hull[:, 0] + x0, hull[:, 1] + y0
+        keep = (px > 0) & (px < w - 1) & (py > 0) & (py < h - 1)     # the frame edge is not the ball's edge
+        px, py = px[keep], py[keep]
+        if len(px) < 6:
+            return None
+        cx, cy, r = _circle_lsq(px, py)
+        res = np.abs(np.hypot(px - cx, py - cy) - r)
+        good = res < max(1.0, 2.0 * float(np.median(res)))
+        if 6 <= good.sum() < len(px):
+            cx, cy, r = _circle_lsq(px[good], py[good])
+        cx, cy, r = float(cx), float(cy), float(r) + 0.5              # outline pixels' centres -> their outer edge
+        if not (self.ball_min_r <= r <= 1.5 * self.ball_max_r):
+            return None
+        self.last_fill = area / (math.pi * r * r)
+        return cx, cy, r
 
     def _detect_circles(self, img, frame_wh, offset):
         """Circles in img (a window of the frame), as (support, x, y, r) in frame coordinates, best first."""

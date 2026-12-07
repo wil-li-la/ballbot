@@ -210,7 +210,7 @@ robot.debug = False
 # ----------------------------
 
 latest_frame = None
-frame_lock = threading.Lock()
+frame_lock = threading.Condition()   # the control loop sleeps on it until the camera has a new frame
 
 preview_frame = None
 preview_lock = threading.Lock()
@@ -276,6 +276,9 @@ if RUN_MODE == "bounce":
     cam.r_tol_px, cam.r_tol_rel, cam.r_pred_slope = 2.5, 0.25, False
     cam.interior_std_max, cam.interior_edge_max = 24.0, 0.2
     cam.max_candidates, cam.min_hits = 6, 4
+    # Bounce finds the ball by its colour (user's decision 2026-12-08; BALLBOT_BOUNCE_DETECTOR=shape for the
+    # old way, whose settings are the lines above). The startup calibration above still used the shape detector.
+    cam.detector = os.environ.get("BALLBOT_BOUNCE_DETECTOR", "color")
 print(f"[MODE] {RUN_MODE}", flush=True)
 
 # Sense telemetry for the panel under the live view, in every mode (see sense.py). The height scale is
@@ -457,6 +460,7 @@ def capture():
         frame = cam.take_picture()
         with frame_lock:
             latest_frame = (frame, cam.last_sensor_t, time.perf_counter())
+            frame_lock.notify()
         dt = time.perf_counter() - t0
         sleep_time = period - dt
         if sleep_time > 0:
@@ -654,31 +658,27 @@ def live_jpeg(item, fps):
     if msg:
         for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
             cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
-    # the panel is redrawn every third frame: drawing it on every frame took the camera from 55 to
-    # 45 fps and added ~8 ms to the control chain (measured with the Pi's own viewer connected)
-    _panel["n"] += 1
-    if _panel["img"] is None or _panel["n"] % 3 == 0:
-        _panel["img"] = tele_panel(big.shape[1], t)
+    _panel["img"] = tele_panel(big.shape[1], t)
     big = np.vstack([big, _panel["img"]])
     return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
 
 
 def process():
     global x, y, preview_frame, latest_frame
-    hz = 50
-    period = 1.0 / hz
     preview_div = 5  # ~10 fps preview
     count = 0
 
+    # Paced by the camera: every frame is processed as soon as it arrives (no fixed 50 Hz period, which
+    # made a 56 fps camera's frames wait and dropped one in nine).
     while running:
-        loop_start = time.perf_counter()
-
         with frame_lock:
+            if latest_frame is None:
+                frame_lock.wait(timeout=0.1)
             item = latest_frame
             latest_frame = None                  # each camera frame is processed once
         if item is None:
-            time.sleep(0.001)
             continue
+        loop_start = time.perf_counter()
         frame_copy, t_sensor, t_got = item
         lat.mark(t_sensor, t_got, loop_start)
 
@@ -692,7 +692,7 @@ def process():
         # Control
         update_robot_pos(x_t, y_t, x, y, valid, t_sensor)
         lat.done(t_det, time.perf_counter())
-        if cam.detector == "shape":
+        if cam.detector in ("shape", "color"):
             det, filt = cam.last_det, cam.last_xy
         else:
             det = filt = (x, y, getattr(cam, "last_radius", None)) if valid else None
@@ -703,7 +703,7 @@ def process():
             _record_bounce_frame(frame_copy, x, y, valid)
 
         elapsed = time.perf_counter() - loop_start
-        sleep_time = period - elapsed
+        sleep_time = 0.0
 
         # Preview handoff
         count += 1
@@ -721,8 +721,6 @@ def process():
                 period_s=2.0,
             )
 
-        if sleep_time > 0:
-            time.sleep(sleep_time)
 
 
 # ----------------------------
@@ -761,7 +759,7 @@ def start_stream(port):
             cv2.drawMarker(big, (int(p.cx * 4), int(p.cy * 4)), (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
         valid = stream_state["valid"]
         color = (0, 255, 0) if valid else (0, 0, 255)          # BGR
-        if valid and cam.detector in ("hough", "shape"):
+        if valid and cam.detector in ("hough", "shape", "color"):
             cv2.circle(big, (x * 4, y * 4), int(cam.last_radius * 4), color, 3)
         cv2.drawMarker(big, (x * 4, y * 4), color, cv2.MARKER_CROSS, 30, 3)
         theta, phi = stream_state["theta"], stream_state["phi"]
@@ -843,7 +841,7 @@ def start_stream(port):
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
                 self.end_headers()
-                seen, times = 0, deque(maxlen=30)
+                seen, times, sent_t = 0, deque(maxlen=30), 0.0
                 while running:
                     with _live_cv:
                         _live_cv.wait_for(lambda: _live["seq"] != seen, timeout=1.0)
@@ -852,6 +850,11 @@ def start_stream(port):
                         continue
                     times.append(item[0])
                     fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0.0
+                    # The viewer gets 15 pictures a second; the header still shows the rate the loop
+                    # runs at. Drawing and encoding every processed frame cost the loop its CPU.
+                    if item[0] - sent_t < 1.0 / 15.0:
+                        continue
+                    sent_t = item[0]
                     try:
                         jpg = live_jpeg(item, fps)
                         self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nX-Sensor-Time: %.4f\r\n"
