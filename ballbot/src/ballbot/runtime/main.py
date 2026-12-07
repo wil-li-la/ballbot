@@ -381,6 +381,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     stream_state.update(valid=valid, theta=theta, phi=phi)
     robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
     robot.Goto_N_time_spherical(theta, phi, h)
+    tele_record(now, t_frame, h, theta, phi)
     if bouncer is None and kicker.state == "BASE":
         kicker.learn(level_deviation(theta, phi, h), now)
 
@@ -475,6 +476,91 @@ class Latency:
 
 
 lat = Latency()
+
+# Telemetry for the panel under the live view: the last few seconds of what was commanded and what the
+# camera saw the plate and the ball do. The servos give no feedback; the plate's real height comes from
+# the ring's radius (it shrinks as the plate rises).
+RING_PX_PER_MM = 0.91          # measured 2026-12-07: 93.5 -> 81.6 px for 8.3 -> 9.6 cm
+TELE_S, TELE_AHEAD_S = 2.5, 0.35
+tele = deque(maxlen=400)       # (t_cmd, t_sensor, h_cmd cm, ring r px or None, ball z mm or None)
+tele_impacts = deque(maxlen=40)
+tele_state = {"r0": None, "h0": None, "count": 0, "theta": 0.0, "phi": 0.0}
+
+
+def tele_record(now, t_frame, h, theta, phi):
+    p = cam.plate
+    ring = p.r if (p is not None and p.valid) else None
+    z = bouncer.z if bouncer is not None else None
+    tele.append((now, t_frame or now, h, ring, z))
+    tele_state["theta"], tele_state["phi"] = theta, phi
+    if bouncer is None:
+        return
+    if bouncer.state == "WAIT" and ring is not None:       # plate at rest: the ring radius that means "0 mm"
+        r0 = tele_state["r0"]
+        tele_state["r0"] = ring if r0 is None or tele_state["h0"] != h else 0.95 * r0 + 0.05 * ring
+        tele_state["h0"] = h
+    if bouncer.count > tele_state["count"] and bouncer.t_last_impact is not None:
+        tele_impacts.append(bouncer.t_last_impact)
+    tele_state["count"] = bouncer.count
+
+
+def tele_panel(w, t_ref):
+    """Panel (w x 300 px): numbers, then two strip charts over the last TELE_S seconds, time running to
+    the right, 'now' near the right edge and the predicted impacts beyond it."""
+    H = 300
+    img = np.full((H, w, 3), 24, np.uint8)
+    rows = list(tele)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    put = lambda txt, x, y, col=(230, 230, 230), sc=0.42: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
+    sv = robot.last_servo
+    put("servo cmd  " + ("s1 %.1f  s2 %.1f  s3 %.1f deg" % sv if sv else "-") +
+        "   tilt %.1f deg @ %.0f" % (tele_state["theta"], tele_state["phi"]), 6, 14)
+    if not rows:
+        return img
+    now = rows[-1][0]
+    r0, h0 = tele_state["r0"], tele_state["h0"]
+    real = [(ts, (r0 - r) / RING_PX_PER_MM) for _, ts, _, r, _ in rows if r is not None] if r0 else []
+    cmd = [(t, (h - h0) * 10.0) for t, _, h, _, _ in rows] if h0 else []
+    line2 = "plate cmd %+5.1f mm" % cmd[-1][1] if cmd else "plate cmd -"
+    line2 += "   real %+5.1f mm" % real[-1][1] if real else "   real - (ring not seen)"
+    if bouncer is not None:
+        nxt = bouncer.t_next
+        line2 += "   T %.0f ms" % (1000 * bouncer.T_pred) if getattr(bouncer, "T_pred", None) else ""
+        line2 += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
+    put(line2, 6, 30)
+    x_of = lambda t: int((t - (now - TELE_S)) / (TELE_S + TELE_AHEAD_S) * (w - 1))
+    xn = x_of(now)
+
+    def chart(y0, y1, lo, hi, title, series, zero=None):
+        cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
+        y_of = lambda v: int(y1 - (min(max(v, lo), hi) - lo) / (hi - lo) * (y1 - y0))
+        if zero is not None:
+            cv2.line(img, (0, y_of(zero)), (w - 1, y_of(zero)), (60, 60, 60), 1)
+        cv2.line(img, (xn, y0), (xn, y1), (110, 110, 110), 1)                       # now
+        for t in tele_impacts:                                                      # impacts seen
+            if now - TELE_S < t <= now:
+                cv2.line(img, (x_of(t), y0), (x_of(t), y1), (255, 255, 255), 1)
+        if bouncer is not None and getattr(bouncer, "ramp_targets", None):          # impacts predicted
+            for t in bouncer.ramp_targets:
+                if now - 0.2 < t < now + TELE_AHEAD_S:
+                    cv2.line(img, (x_of(t), y0), (x_of(t), y1), (255, 0, 255), 1)
+        for pts, col in series:
+            pts = [(x_of(t), y_of(v)) for t, v in pts if t > now - TELE_S]
+            for a, b in zip(pts, pts[1:]):
+                if b[0] - a[0] < 40:                                                # a gap = not seen
+                    cv2.line(img, a, b, col, 1, cv2.LINE_AA)
+            for a in pts:
+                cv2.circle(img, a, 1, col, -1)
+        put(title, 4, y0 + 12, (170, 170, 170), 0.38)
+        put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.35)
+        put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.35)
+
+    ball = [(ts, z) for _, ts, _, _, z in rows if z is not None]
+    chart(38, 150, 0.0, 200.0, "ball height mm (green)   white = impact seen, magenta = predicted", [(ball, (0, 255, 0))])
+    chart(156, H - 2, -14.0, 14.0, "plate mm: yellow = commanded, cyan = real (from the ring)",
+          [(cmd, (0, 255, 255)), (real, (255, 255, 0))], zero=0.0)
+    return img
+
 _live = {"seq": 0, "item": None}
 _live_cv = threading.Condition()
 
@@ -509,6 +595,8 @@ def live_jpeg(item, fps):
     if msg:
         for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
             cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
+    if bouncer is not None:
+        big = np.vstack([big, tele_panel(big.shape[1], t)])
     return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
 
 

@@ -50,7 +50,7 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 cv2.namedWindow("ballbot-live", cv2.WINDOW_NORMAL)
 cv2.resizeWindow("ballbot-live", 1068, 600)
-shown, ages = -1, []
+shown, ages, size = -1, [], None
 while True:
     with lock:
         jpg, t, n = latest["jpg"], latest["t"], latest["n"]
@@ -62,6 +62,10 @@ while True:
         label = f"age {age:.0f} ms (median {sorted(ages)[len(ages) // 2]:.0f})"
         cv2.putText(img, label, (img.shape[1] - 230, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 4)
         cv2.putText(img, label, (img.shape[1] - 230, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        if img.shape[:2] != size:                # fit the screen, keep the frame's shape (video + panel)
+            size = img.shape[:2]
+            k = min(1800 / size[1], 980 / size[0])
+            cv2.resizeWindow("ballbot-live", int(size[1] * k), int(size[0] * k))
         cv2.imshow("ballbot-live", img)
         if n % 150 == 0:
             print(f"[liveview] frame age median {sorted(ages)[len(ages) // 2]:.0f} ms", flush=True)

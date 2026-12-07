@@ -126,6 +126,7 @@ class RobotController:
 
         # Extra per-servo model-angle offsets (deg) on top of calibration.json, e.g. levelling at another height
         self.extra_offsets = (0.0, 0.0, 0.0)
+        self.last_servo = None
 
         # Debug / bookkeeping
         self.debug = False
@@ -220,6 +221,7 @@ class RobotController:
         self.s1.angle = c1
         self.s2.angle = c2
         self.s3.angle = c3
+        self.last_servo = (c1, c2, c3)        # what was sent, deg (the servos give no feedback)
 
         if self.debug:
             now = time.time()
