@@ -85,6 +85,10 @@ against the time it was sent), empty plate.
   `calibration.json` neutral / offsets / clamps x2/3 (same pulse at rest: 820 / 976 / 894 us) and
   `pid.json` kp, ki, kd x2/3, plant_accel x1.5, so the balance loop is the same loop. Ramp top 9.6 cm
   (s1 reaches its end clamp at ~9.65).
+  Sweep after the fix (empty plate): 8.3 -> 9.6 cm moves the ring 93.5 -> 81.6 px (9.1 px/cm; it was
+  4.7 before). Coming back down to 8.3 it stops at 89.0; only after going below (7.8) and up again
+  does it read 93.5: the lost motion on reversal (~4.5 px, about 5 mm) is still there and is
+  mechanical. Balance and circle have not been re-run with a ball since the rescale.
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
