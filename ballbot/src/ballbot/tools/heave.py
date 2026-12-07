@@ -9,6 +9,10 @@ ping-pong ball leaves the plate can be read off afterwards.
 
   sweep  step the commanded height through --levels (cm), holding each --hold s: the static map
          command height -> ring radius (which turns ring radius into mm of heave)
+  wobble tilt the level plate back and forth along image x, then image y, at each of --freqs: how an
+         object fixed on the plate (a coin) moves in the image when the plate tilts
+  static tilt --amp deg towards each of --dirs image directions in turn, --secs s each, level in between:
+         the static shift of an object fixed on the plate per degree, along and across the tilt
   kick   --n times: command h0 + --dh, hold --up s, command h0, wait --period s from the kick's start.
          Run it with the plate empty first (stroke, delay, rise time), then with the ball resting at the
          centre (does it leave the plate?)
@@ -31,9 +35,10 @@ class Logger:
     def __init__(self, cam, path):
         self.cam = cam
         self.f = open(path, "w", buffering=1)
-        self.f.write("t,h_cmd,plate_ok,plate_x,plate_y,plate_r,ball_ok,ball_x,ball_y,ball_r\n")
+        self.f.write("t,h_cmd,theta,phi,plate_ok,plate_x,plate_y,plate_r,ball_ok,ball_x,ball_y,ball_r\n")
         self.t0 = time.perf_counter()
         self.h_cmd = H0
+        self.theta = self.phi = 0.0
 
     def frame(self):
         cam = self.cam
@@ -42,7 +47,7 @@ class Logger:
         pc = f"{int(p.valid)},{p.cx:.2f},{p.cy:.2f},{p.r:.3f}" if p is not None else "0,,,"
         r = getattr(cam, "last_radius", None) if ok else None
         bc = f"1,{x},{y},{r:.3f}" if r else "0,,,"
-        self.f.write(f"{time.perf_counter() - self.t0:.4f},{self.h_cmd:.3f},{pc},{bc}\n")
+        self.f.write(f"{time.perf_counter() - self.t0:.4f},{self.h_cmd:.3f},{self.theta:.3f},{self.phi:.1f},{pc},{bc}\n")
 
     def run_for(self, s):
         end = time.perf_counter() + s
@@ -56,9 +61,27 @@ def go(robot, log, h):
     log.h_cmd = h
 
 
+def wobble(robot, log, axis_img_deg, amp_deg, freq, secs, rotation_deg):
+    """Tilt back and forth along one image axis: tilt = amp * sin(2 pi f t) towards axis (negative = the
+    opposite side). phi is the kinematics' frame, = image direction - rotation_deg (as in main.py)."""
+    t0 = time.perf_counter()
+    while (t := time.perf_counter() - t0) < secs:
+        a = amp_deg * math.sin(2 * math.pi * freq * t)
+        phi = (axis_img_deg + (0.0 if a >= 0 else 180.0) - rotation_deg) % 360.0
+        robot.Goto_N_time_spherical(abs(a), phi, H0)
+        log.theta, log.phi = abs(a), phi
+        log.frame()
+    robot.Goto_N_time_spherical(0.0, 0.0, H0)
+    log.theta = log.phi = 0.0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("sweep", "kick"))
+    ap.add_argument("mode", choices=("sweep", "kick", "wobble", "static"))
+    ap.add_argument("--dirs", type=int, default=8, help="static: tilt directions (image frame)")
+    ap.add_argument("--amp", type=float, default=2.0, help="wobble: tilt amplitude, deg")
+    ap.add_argument("--freqs", default="1,2,3.5", help="wobble: frequencies, Hz")
+    ap.add_argument("--secs", type=float, default=4.0, help="wobble: s per frequency and axis")
     ap.add_argument("--out", default="/tmp/heave.csv")
     ap.add_argument("--levels", default="7.8,8.0,8.26,8.5,8.8,8.26", help="sweep: heights, cm")
     ap.add_argument("--hold", type=float, default=1.0, help="sweep: s per level")
@@ -76,7 +99,22 @@ def main():
     try:
         go(robot, log, a.h0 if a.mode == "kick" else H0)
         log.run_for(1.5)                              # settle; baseline radii
-        if a.mode == "sweep":
+        if a.mode == "static":
+            for i in range(a.dirs):
+                img = 360.0 * i / a.dirs
+                phi = (img - cam.rotation_deg) % 360.0
+                robot.Goto_N_time_spherical(a.amp, phi, H0)
+                log.theta, log.phi = a.amp, phi
+                log.run_for(a.secs)
+                robot.Goto_N_time_spherical(0.0, 0.0, H0)
+                log.theta = log.phi = 0.0
+                log.run_for(a.secs)
+        elif a.mode == "wobble":
+            for axis in (0.0, 90.0):                  # image x, then image y
+                for fq in (float(v) for v in a.freqs.split(",")):
+                    wobble(robot, log, axis, a.amp, fq, a.secs, cam.rotation_deg)
+                    log.run_for(1.0)
+        elif a.mode == "sweep":
             for h in (float(v) for v in a.levels.split(",")):
                 go(robot, log, h)
                 log.run_for(a.hold)
