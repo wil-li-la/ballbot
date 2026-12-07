@@ -61,6 +61,16 @@ against the time it was sent), empty plate.
   Simulation (plate lag 85 ms, camera 90 ms late, 40 fps, radius noise): 20+ bounces in 6 s when the
   plate follows the commanded 92 mm/s; when it only reaches 0.67 of it the bounces shrink until a
   flight is shorter than rise + return (9-16 bounces). Not yet tried on the rig.
+- **First drops on the ramp (19:20): one bounce each, the ball left the plate.** The tilt was commanded
+  but could not have worked: one value frozen ~0.1 s after each impact, nothing before the first
+  impact, capped at 3 deg (= ~150 mm/s of sideways correction at 1.5 m/s landing speed), while the
+  balls landed 35-47 mm off centre drifting 130-300 mm/s outward. Now: steered on every frame from the
+  first fall, cap 7 deg; the same recording replayed gives 5-7 deg towards the centre from the second
+  frame of the fall. Also: the landing fit of the first fall now starts at the release (frames of
+  the held ball gave a first prediction of "landing now" and snapped the plate up for one frame;
+  latching or rate-limiting the rise instead halved the plate speed at impact in simulation).
+  Open: ball x, y are not corrected for perspective (the image of a ball at
+  twice the distance is half as far from the optical axis).
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task

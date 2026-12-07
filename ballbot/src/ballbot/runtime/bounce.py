@@ -67,6 +67,7 @@ DEFAULTS = {
     "ramp_window_s": 0.12,    # the rise lasts this long, centred on the predicted impact: 92 mm/s commanded
     "ramp_lag_s": 0.085,      # the plate's motion lags its command by this (measured 70-90 ms at 3-7 Hz)
     "ramp_follow": 0.8,       # plate speed / commanded speed during the rise (first guess; c adapts anyway)
+    "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
     "ramp_adapt": 0.5,        # share of each flight-time prediction error put into c
     # Measured 2026-12-07 (tools/heave sine --h0 8.8, heave_fit; docs/bounce-plan.md): the plate follows the
     # command only above ~8.2 cm (below, it barely moves and not repeatably), so the sine sits at 8.8.
@@ -114,7 +115,7 @@ DEFAULTS = {
     "min_flight_s": 0.08,
     "late_ok_s": 0.06,        # still kick when this late
     "tilt_k": 0.5,            # fraction of the landing error removed per bounce
-    "tilt_max_deg": 3.0,
+    "tilt_max_deg": 7.0,
     "lost_s": 0.4,
     "rest_s": 0.6,            # z below impact_max_mm without bounces for this long = stopped
     "end_s": 2.0,
@@ -520,6 +521,9 @@ class Bouncer:
                     self.plan = None
                     self.steer_until = None
                     self._ramp_reset()
+                    # the landing fit must see the fall only: frames of the ball still held bend the
+                    # parabola (recorded: a first prediction of "landing now" snapped the plate up)
+                    self.flight = self.flight[-3:]
                     if c["drive"] == "kick":
                         self._predict_descent(now)
             else:
@@ -620,6 +624,18 @@ class Bouncer:
                 if self.state == "FLIGHT":
                     self.ramp_targets = self._ramp_predict(now)
                     h = self._ramp_height(now)
+                    # Steer on every frame, from the first fall on: the tilt for the coming impact follows
+                    # the ball's latest position and drift. (Recorded 2026-12-07: one tilt frozen ~0.1 s
+                    # after each impact, none before the first, cap 3 deg; balls landing 35-47 mm off
+                    # centre drifting 130-300 mm/s left the plate after one bounce.)
+                    if valid and self.ramp_targets and len(self.xy) >= 3:
+                        T = self.T_pred or (2 * math.sqrt(2 * G * c["drop_height_mm"]) / G)
+                        self.plan = {"idx": self.count + 1, "t": self.ramp_targets[0], "v_in": 0.5 * G * T,
+                                     "kick": False, "cmd": None}
+                        nx, ny = self._steer(now)
+                        a = c["steer_smooth"]
+                        self.kick_u = (a * self.kick_u[0] + (1 - a) * nx, a * self.kick_u[1] + (1 - a) * ny)
+                        self.steer_until = now + 0.3
                     if self.steer_until is not None and now < self.steer_until:
                         ux, uy = self.kick_u
             elif self.sine:

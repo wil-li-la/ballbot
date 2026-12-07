@@ -43,7 +43,7 @@
   "min_flight_s": 0.08,
   "late_ok_s": 0.06,
   "tilt_k": 0.5,
-  "tilt_max_deg": 3.0,
+  "tilt_max_deg": 7.0,
   "lost_s": 0.4,
   "rest_s": 0.6,
   "end_s": 2.0,
@@ -51,5 +51,6 @@
     3.5,
     0.5,
     -4.2
-  ]
+  ],
+  "steer_smooth": 0.5
 }
