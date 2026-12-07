@@ -56,11 +56,23 @@ class PlateTracker:
         k = np.argmax(step, axis=1)
         strong = step[np.arange(len(k)), k] >= self.min_step
         rows = np.nonzero(ok_rows)[0][strong]
-        k = k[strong] + 1
+        k = k[strong]
         if len(rows) < self.min_rays:
             self.valid = False
             return self.valid
-        px, py = xs[rows, k], ys[rows, k]
+        # Sub-sample edge position: the samples along a ray are ~1.2 px apart, and taking the edge at a
+        # sample made the fitted radius jump in ~1 px steps (and settle into a two-value cycle, since the
+        # samples are placed from the last fit). A parabola through the step's peak and its neighbours
+        # places the edge between samples.
+        st = step[strong]
+        n = st.shape[1]
+        i = np.arange(len(k))
+        s0, sm, sp = st[i, k], st[i, np.clip(k - 1, 0, n - 1)], st[i, np.clip(k + 1, 0, n - 1)]
+        den = sm - 2 * s0 + sp
+        frac = np.where((k > 0) & (k < n - 1) & (den < -1e-9), 0.5 * (sm - sp) / np.where(den == 0, 1, den), 0.0)
+        frac = np.clip(frac, -0.5, 0.5)
+        rad = self.r * (self._s[k + 1] + frac * (self._s[1] - self._s[0]))
+        px, py = self.cx + self._dir[rows, 0] * rad, self.cy + self._dir[rows, 1] * rad
         cx, cy, r = _fit_circle(px, py)
         for _ in range(2):                                                        # drop the worst 20 %
             res = np.abs(np.hypot(px - cx, py - cy) - r)
