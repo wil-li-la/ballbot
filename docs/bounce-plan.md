@@ -70,8 +70,9 @@ against the time it was sent), empty plate.
   frame of the fall. Also: the landing fit of the first fall now starts at the release (frames of
   the held ball gave a first prediction of "landing now" and snapped the plate up for one frame;
   latching or rate-limiting the rise instead halved the plate speed at impact in simulation).
-  Open: ball x, y are not corrected for perspective (the image of a ball at
-  twice the distance is half as far from the optical axis).
+  (Correction, 22:00: ball x, y are corrected for perspective, `_plane()`,
+  with `D_mm` and `optical_center_px`; on 16 recorded flights the correction lowers the residual from
+  straight-line horizontal motion from 2.6 to 2.0 mm rms, D = 130 would give 1.8.)
 - **Descent test (20:00): the "dead zone below 8.2 cm" is lost motion on every reversal.** Empty plate,
   0.1 cm steps every 1.5 s, 8.3 -> 6.6 -> 8.3 cm, ring radius: no motion for the first 0.4 cm going down
   (92.2 px until 7.9), then steady to 101.5 px at 6.6; going back up no motion for 0.3 cm, then slow,
