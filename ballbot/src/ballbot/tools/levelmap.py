@@ -86,11 +86,16 @@ def main():
             if last is None:
                 print(f"[LEVEL] h={h}: ring not seen, skipped", flush=True)
                 continue
-            rows.append([h, round(float(u[0]), 5), round(float(u[1]), 5)])
+            rows.append([h, round(float(u[0]), 5), round(float(u[1]), 5), last])
             print(f"[LEVEL] h={h:.2f} cm: ring was {first:.1f} px off, now {last:.1f}; tilt "
                   f"{math.degrees(math.asin(min(np.hypot(*u), 1.0))):.2f} deg towards image "
                   f"{math.degrees(math.atan2(u[1], u[0])):.0f} deg", flush=True)
         go((0.0, 0.0), 8.26)
+        # Relative to 8.26 cm: the servo offsets and the balance loop's integral already level the plate
+        # there, and the plate does not come back to exactly the same rest from different sides (2.3 px
+        # seen), so that row is the zero. Heights where the ring could not be brought back are left out.
+        ref = next((r for r in rows if abs(r[0] - 8.26) < 1e-6), [8.26, 0.0, 0.0])
+        rows = [[r[0], round(r[1] - ref[1], 5), round(r[2] - ref[2], 5)] for r in rows if r[3] < 1.5]
         OUT.write_text(json.dumps({"measured": time.strftime("%Y-%m-%d %H:%M"), "ring_px_per_unit_tilt": gain,
                                    "rows": rows}, indent=2) + "\n")
         print(f"[LEVEL] wrote {OUT}", flush=True)

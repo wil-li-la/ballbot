@@ -1,7 +1,7 @@
 {
   "drive": "ramp",
   "ramp_h_lo": 7.0,
-  "ramp_stroke_mm": 26.0,
+  "ramp_stroke_mm": 23.0,
   "ramp_adapt": 0.5,
   "sine_h_mid": 9.0,
   "sine_a_mm": 8.0,

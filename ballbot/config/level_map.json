@@ -1,0 +1,42 @@
+{
+  "measured": "2026-12-07 20:19",
+  "ring_px_per_unit_tilt": 164.2,
+  "rows": [
+    [
+      7.0,
+      0.05333,
+      0.01182
+    ],
+    [
+      7.4,
+      0.0516,
+      0.00997
+    ],
+    [
+      7.8,
+      0.02074,
+      -0.01176
+    ],
+    [
+      8.26,
+      0.0,
+      0.0
+    ],
+    [
+      8.6,
+      -0.02826,
+      -0.03629
+    ],
+    [
+      9.0,
+      -0.00707,
+      -0.0618
+    ],
+    [
+      9.3,
+      0.00783,
+      -0.0781
+    ]
+  ],
+  "note": "relative to 8.26 cm (zero there, so balance and circle are unchanged); 9.6 cm left out: the linkage allows 4.7 deg there and the plate needed more"
+}
