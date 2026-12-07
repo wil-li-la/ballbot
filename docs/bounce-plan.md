@@ -1,9 +1,70 @@
 # Task 3 plan: bounce a ping-pong ball 10 times in a row (while balancing)
 
-Status 2026-12-07: new plate (5 mm acrylic) fitted; `BALLBOT_MODE=bounce` is built
-(`runtime/bounce.py`, `config/bounce.json`, `scripts/demo.sh bounce`). Default drive = open-loop sine;
-the first, event-timed kick drive is kept as `"drive": "kick"`. Not yet achieved: sustained bouncing.
-The sections below "What was measured (2026-12-06)" are the original plan for the old plate.
+## State at the pause (2026-12-08 ~01:15)
+
+Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run
+since the servo-range fix and the levelling changes of this session; re-verify them before anything else.
+Running on the Pi: `scripts/demo.sh bounce`, branch `bounce-plan`, drive `ramp` (square wave 7.4-9.3 cm
+locked to predicted impacts, commanded `ramp_lag_s` = 0.1 s early, `ramp_period_s` 0.25). The last
+change (flight-time prediction leaning on the wave's period) has not been tried with a ball.
+The corrections further down are dated; where an older paragraph disagrees with a later one, the
+later one holds (e.g. "the plate does not follow below 8.2 cm" was lost motion on reversal).
+
+### Sense: what is measured, and how far to trust it
+
+| Quantity | How | Trust |
+|---|---|---|
+| Ball x, y | shape detector, perspective-corrected with z | good while tracked (2.0 mm rms off a straight line in flight) |
+| Ball height z | image radius, `D_mm` 93 | scale checked once from a flight time; +-5 mm noise near the plate, more when high |
+| Frame rate in flight | - | only ~27 frames/s (36-40 ms): 5-7 frames per flight; the flight gates widen the search and the detector slows down |
+| Latency exposure -> servo command | `[LAT]` line | 90-100 ms, measured |
+| Release | 3 frames falling by 30 mm | new, was one bounce late before; frames of the hand still pollute the fall |
+| Impact time | minimum of z, seen ~0.14 s after it happened | late by construction; real impacts were also rejected ("no-lift") or missed when the ball was lost |
+| Landing speed at the first impact | fit of the fall | NOT usable (2.3 m/s read for 1.8); now bounded by the hold height |
+| Plate height (real) | ring radius, 0.91 px/mm | good when the ring is seen; lost in 9 of 10 flights (ball and hand cover it), and not seen at all at 7.0 cm |
+| Plate level | ring centre against the calibration's centre | repeatable to +-4 px (+-1.4 deg) at best; whether "ring centred" is truly level is unverified |
+| Servo angles | none: MG995 has no feedback | only the commanded values are known |
+
+### Plan: assumed sound for now, not proven on the rig
+
+Wave locked to predicted impacts, flight time predicted half way between the last flight and the wave's
+period, steering tilt from the predicted landing point (mirror law, cap 7 deg), level map + live
+levelling. All of it works in simulation when the plate does what the model says; see Act.
+
+### Act: what the plate really does
+
+- Servos are 180-degree units (fixed 2026-12-07; they had been driven as 270, so everything moved 2/3).
+- Lost motion: ~5 mm per leg on every reversal; the rest attitude is not repeatable (+-1.4 deg even when
+  always arriving from below, far worse otherwise). Mechanical; cause not identified.
+- Speed: ~120 mm/s on a full 26 mm step; 60-99 mm/s inside the wave. A 0.25 s bounce needs ~107 mm/s at
+  the impact, so there is no margin. Down is later and slower than up, and some moves stall half way
+  (suspect: three MG995 on a 6 V 2 A supply; not confirmed).
+- Delay: first motion 55-70 ms after a step, 80-100 ms phase lag inside the wave.
+- Travel: 6.6 to ~9.65 cm (servo s1 reaches its end clamp); above 9.3 cm the plate cannot be levelled.
+- Lean with height: ~1.5 deg below 8.26 cm, 3-5 deg above (`config/level_map.json`).
+- Upward travel is short because of how the horns are mounted (s1 sits ~29 deg from its end at rest).
+
+### Open questions for the user (asked, not answered)
+
+1. Power supply: are the three MG995 on one 6 V 2 A supply?
+2. With power on, push the plate up / down a few mm by hand: does it spring back or stay?
+3. Real link lengths of the new mechanism (the kinematics use the old 4.5 / 6.2 cm).
+4. Is the plate visibly level while it waits (live levelling commands ~6 deg at 7.4 cm)?
+5. May bounce mode use colour for the orange ball (standing rule: no colour)?
+
+### Next steps, in order
+
+1. Re-verify balance and circle (tasks 1 and 2) with a ball.
+2. Act first: answers 1-3 above; if the supply is 2 A, a 5 A one is the cheapest large gain.
+3. Sense: get the flight loop back above 40 frames/s; keep the ring tracked during flights (or
+   a second small ROI on a ring arc the ball never covers), so plate speed at each impact is measured
+   on every attempt; shorter exposure (8.3 ms).
+4. Then tune: `ramp_lag_s`, `ramp_period_s` (a slower plate needs a shorter period: v / 427 s).
+
+Tools made this session: `tools/heave.py` (sweep, kick = step response, sine), `tools/heave_fit.py`,
+`tools/levelmap.py`, the telemetry panel under `/live` (yellow = commanded plate, cyan = real plate from
+the ring, green = ball height, white = impact seen, magenta = predicted), frame dumps in
+`~/ballbot-frames` on the Pi.
 
 ## What was measured on the new plate (2026-12-07)
 
