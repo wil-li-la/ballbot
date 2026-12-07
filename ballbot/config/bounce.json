@@ -1,7 +1,7 @@
 {
   "drive": "ramp",
   "ramp_h_lo": 8.3,
-  "ramp_stroke_mm": 11.0,
+  "ramp_stroke_mm": 16.0,
   "ramp_window_s": 0.12,
   "ramp_lag_s": 0.085,
   "ramp_follow": 0.8,

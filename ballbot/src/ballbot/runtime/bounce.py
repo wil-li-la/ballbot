@@ -63,8 +63,9 @@ DEFAULTS = {
     "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
     "ramp_h_lo": 8.3,         # cm; the plate waits here (it does not follow commands below ~8.2)
-    "ramp_stroke_mm": 11.0,   # commanded rise (to 9.4 cm)
-    "ramp_window_s": 0.12,    # the rise lasts this long, centred on the predicted impact: 92 mm/s commanded
+    "ramp_stroke_mm": 16.0,   # commanded rise, to 9.9 cm: the most there is (legs straight at ~10.0 cm; the
+                              # tilt the linkage allows falls from 6 deg at 9.4 cm to 3 deg at 9.8)
+    "ramp_window_s": 0.12,    # the rise lasts this long, centred on the predicted impact: 133 mm/s commanded
     "ramp_lag_s": 0.085,      # the plate's motion lags its command by this (measured 70-90 ms at 3-7 Hz)
     "ramp_follow": 0.8,       # plate speed / commanded speed during the rise (first guess; c adapts anyway)
     "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
