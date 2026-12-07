@@ -62,9 +62,10 @@ G = 9810.0  # mm/s^2
 DEFAULTS = {
     "drive": "ramp",          # "ramp" = rise through each predicted impact, "sine" = open-loop sinusoidal
                               # heave, "kick" = event-timed kicks
-    "ramp_h_lo": 8.3,         # cm; the plate waits here (it does not follow commands below ~8.2)
-    "ramp_stroke_mm": 13.0,   # commanded rise, to 9.6 cm: servo s1 reaches its end clamp at ~9.65 cm
-    "ramp_window_s": 0.12,    # the rise lasts this long, centred on the predicted impact: 108 mm/s commanded
+    "ramp_h_lo": 7.0,         # cm; the plate waits here (it follows commands down to 6.6, descent test)
+    "ramp_stroke_mm": 26.0,   # commanded rise, to 9.6 cm: servo s1 reaches its end clamp at ~9.65 cm
+    "ramp_window_s": 0.14,    # the rise lasts this long, centred on the predicted impact: 186 mm/s commanded
+                              # (~250 deg/s at the servos; an MG995 at 6 V does ~375 unloaded)
     "ramp_lag_s": 0.085,      # the plate's motion lags its command by this (measured 70-90 ms at 3-7 Hz)
     "ramp_follow": 0.8,       # plate speed / commanded speed during the rise (first guess; c adapts anyway)
     "steer_smooth": 0.5,      # share of the previous frame's tilt kept (the drift estimate is noisy)
