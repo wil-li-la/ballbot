@@ -5,11 +5,11 @@
 #   scripts/demo.sh balance   hold the ball at the centre
 #   scripts/demo.sh circle    balance, then 3, 2, 1 and 10 laps on the 5 cm circle (config/trajectory.json)
 #   scripts/demo.sh bounce    hold the ball above the plate, release at "OK - release" (config/bounce.json);
-#                             also shows the /live view on the Pi's own screen
 #   scripts/demo.sh stop      stop the running demo
 #
 # Start with the plate empty (startup calibration tilts it), put the ball on after "[AUTOCAL] applied".
-# Log: /tmp/run.log   trace: /tmp/trace.csv   stream: http://<pi>:8000/
+# Every mode also shows the dashboard (/live: camera + sense charts) on the Pi's own screen.
+# Log: /tmp/run.log   trace: /tmp/trace.csv   stream: http://<pi>:8000/   dashboard: http://<pi>:8000/live
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -36,7 +36,7 @@ debug=1; [ "$mode" = bounce ] && debug=0
 BALLBOT_MODE="$mode" BALLBOT_TRACE=/tmp/trace.csv BALLBOT_HW=1 BALLBOT_DEBUG=$debug BALLBOT_STREAM_PORT=8000 \
   PYTHONPATH=src setsid -f .venv/bin/python -u -m ballbot.runtime.main > /tmp/run.log 2>&1 < /dev/null
 echo "[demo] $mode started; log /tmp/run.log, stream http://$(hostname -I 2>/dev/null | awk '{print $1}'):8000/"
-if [ "$mode" = bounce ] && [ -e /tmp/.X11-unix/X0 ]; then
+if [ -e /tmp/.X11-unix/X0 ]; then
   # the Pi's own screen: newest /live frame only (ffplay queues frames and falls behind)
   DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$(id -u) setsid -f python3 src/ballbot/tools/liveview_local.py \
     > /tmp/liveview.log 2>&1 < /dev/null

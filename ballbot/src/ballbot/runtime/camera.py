@@ -140,6 +140,10 @@ class Camera:
         self._kf_t = 0.0
         self._kf_last_meas = 0.0
         self._dbg_window = None
+        # for telemetry (sense.py): this frame's raw circle (x, y, r) px or None, and the reported centre
+        # before it is rounded to whole pixels
+        self.last_det = None
+        self.last_xy = None
         self.acquire_support = 0.7       # stricter arc support to start a new track
         self.confirm_frames = 3          # consecutive detections before the track is reported
         # accepted radius vs the recent median; bounce mode widens it (a ball 15 cm up looks ~half the size)
@@ -337,6 +341,7 @@ class Camera:
             self._established = False
             self._trk_rh.clear()
         self._hits.append(best is not None)
+        self.last_det = best
         if best is None:
             self._confirm = 0
             if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
@@ -533,6 +538,7 @@ class Camera:
         if best is not None:
             cx, cy, r = best
             self.last_radius = float(r)
+            self.last_xy = (float(cx), float(cy))
             self._radii.append(float(r))
             self._last_valid_t = time.time()
             center = (int(round(cx)), int(round(cy)))

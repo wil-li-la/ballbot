@@ -21,6 +21,8 @@ from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
 from .trajectory import Trajectory
+from .sense import SenseMonitor
+from .bounce import DEFAULTS as BOUNCE_DEFAULTS
 
 #-----------------------------
 # FOR HEADLESS
@@ -275,6 +277,11 @@ if RUN_MODE == "bounce":
     cam.interior_std_max, cam.interior_edge_max = 24.0, 0.2
     cam.max_candidates, cam.min_hits = 6, 4
 print(f"[MODE] {RUN_MODE}", flush=True)
+
+# Sense telemetry for the panel under the live view, in every mode (see sense.py). The height scale is
+# bounce mode's (config/bounce.json); in bounce mode the height itself comes from the bouncer.
+_bcfg = bouncer.cfg if bouncer is not None else BOUNCE_DEFAULTS
+sense = SenseMonitor(_bcfg["D_mm"], _bcfg["r_rest_px"], _bcfg["optical_center_px"])
 
 
 # Heave kicks while balancing (config/kick.json, hot-reloaded; off unless enabled there)
@@ -555,62 +562,60 @@ def tele_record(now, t_frame, h, theta, phi):
     tele_state["count"] = bouncer.count
 
 
+TELE_S_SENSE = 6.0             # outside bounce mode nothing is predicted ahead: a longer look back
+
+
 def tele_panel(w, t_ref):
-    """Panel (w x 300 px): numbers, then two strip charts over the last TELE_S seconds, time running to
-    the right, 'now' near the right edge and the predicted impacts beyond it."""
-    H = 300
-    img = np.full((H, w, 3), 24, np.uint8)
+    """Panel under the live view. Sense (sense.py): numbers, then ball x, y, height and latency charts.
+    Act: the servo commands and, in bounce mode, the plate's commanded and real height. All charts share
+    one time axis: the last few seconds, time running right, 'now' at the grey line (bounce mode leaves
+    room beyond it for the predicted impacts)."""
     rows = list(tele)
+    now = rows[-1][0] if rows else time.perf_counter()
+    span, ahead = (TELE_S, TELE_AHEAD_S) if bouncer is not None else (TELE_S_SENSE, 0.0)
+    marks = []
+    if bouncer is not None:
+        marks = [(t, (255, 255, 255)) for t in tele_impacts]
+        marks += [(t, (255, 0, 255)) for t in (getattr(bouncer, "ramp_targets", None) or ()) if t > now - 0.2]
+    top = sense.panel(w, now, span, ahead, marks)
+    H = 152 if bouncer is not None else 22
+    img = np.full((H, w, 3), 24, np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
-    put = lambda txt, x, y, col=(230, 230, 230), sc=0.42: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
+    put = lambda txt, x, y, col=(230, 230, 230), sc=0.4: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
     sv = robot.last_servo
-    put("servo cmd  " + ("s1 %.1f  s2 %.1f  s3 %.1f deg" % sv if sv else "-") +
+    put("ACT  servo cmd  " + ("s1 %.1f  s2 %.1f  s3 %.1f deg" % sv if sv else "-") +
         "   tilt %.1f deg @ %.0f" % (tele_state["theta"], tele_state["phi"]), 6, 14)
-    if not rows:
-        return img
-    now = rows[-1][0]
+    if bouncer is None or not rows:
+        return np.vstack([top, img])
     r0, h0 = tele_state["r0"], tele_state["h0"]
     real = [(ts, (r0 - r) / RING_PX_PER_MM) for _, ts, _, r, _ in rows if r is not None] if r0 else []
     cmd = [(t, (h - h0) * 10.0) for t, _, h, _, _ in rows] if h0 else []
     line2 = "plate cmd %+5.1f mm" % cmd[-1][1] if cmd else "plate cmd -"
     line2 += "   real %+5.1f mm" % real[-1][1] if real else "   real - (ring not seen)"
-    if bouncer is not None:
-        nxt = bouncer.t_next
-        line2 += "   T %.0f ms" % (1000 * bouncer.T_pred) if getattr(bouncer, "T_pred", None) else ""
-        line2 += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
+    nxt = bouncer.t_next
+    line2 += "   T %.0f ms" % (1000 * bouncer.T_pred) if getattr(bouncer, "T_pred", None) else ""
+    line2 += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
     put(line2, 6, 30)
-    x_of = lambda t: int((t - (now - TELE_S)) / (TELE_S + TELE_AHEAD_S) * (w - 1))
-    xn = x_of(now)
-
-    def chart(y0, y1, lo, hi, title, series, zero=None):
-        cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
-        y_of = lambda v: int(y1 - (min(max(v, lo), hi) - lo) / (hi - lo) * (y1 - y0))
-        if zero is not None:
-            cv2.line(img, (0, y_of(zero)), (w - 1, y_of(zero)), (60, 60, 60), 1)
-        cv2.line(img, (xn, y0), (xn, y1), (110, 110, 110), 1)                       # now
-        for t in tele_impacts:                                                      # impacts seen
-            if now - TELE_S < t <= now:
-                cv2.line(img, (x_of(t), y0), (x_of(t), y1), (255, 255, 255), 1)
-        if bouncer is not None and getattr(bouncer, "ramp_targets", None):          # impacts predicted
-            for t in bouncer.ramp_targets:
-                if now - 0.2 < t < now + TELE_AHEAD_S:
-                    cv2.line(img, (x_of(t), y0), (x_of(t), y1), (255, 0, 255), 1)
-        for pts, col in series:
-            pts = [(x_of(t), y_of(v)) for t, v in pts if t > now - TELE_S]
-            for a, b in zip(pts, pts[1:]):
-                if b[0] - a[0] < 40:                                                # a gap = not seen
-                    cv2.line(img, a, b, col, 1, cv2.LINE_AA)
-            for a in pts:
-                cv2.circle(img, a, 1, col, -1)
-        put(title, 4, y0 + 12, (170, 170, 170), 0.38)
-        put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.35)
-        put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.35)
-
-    ball = [(ts, z) for _, ts, _, _, z in rows if z is not None]
-    chart(38, 150, 0.0, 200.0, "ball height mm (green)   white = impact seen, magenta = predicted", [(ball, (0, 255, 0))])
-    chart(156, H - 2, -14.0, 14.0, "plate mm: yellow = commanded, cyan = real (from the ring)",
-          [(cmd, (0, 255, 255)), (real, (255, 255, 0))], zero=0.0)
-    return img
+    x_of = lambda t: int(round((t - (now - span)) / (span + ahead) * (w - 1)))
+    y0, y1, lo, hi = 38, H - 2, -14.0, 14.0
+    y_of = lambda v: int(y1 - (min(max(v, lo), hi) - lo) / (hi - lo) * (y1 - y0))
+    cv2.rectangle(img, (0, y0), (w - 1, y1), (70, 70, 70), 1)
+    cv2.line(img, (0, y_of(0.0)), (w - 1, y_of(0.0)), (60, 60, 60), 1)
+    cv2.line(img, (x_of(now), y0), (x_of(now), y1), (110, 110, 110), 1)
+    for t, col in marks:
+        if now - span < t < now + ahead:
+            cv2.line(img, (x_of(t), y0), (x_of(t), y1), col, 1)
+    for pts, col in ((cmd, (0, 255, 255)), (real, (255, 255, 0))):
+        pts = [(x_of(t), y_of(v)) for t, v in pts if t > now - span]
+        for a, b in zip(pts, pts[1:]):
+            if b[0] - a[0] < 40:                                                # a gap = not seen
+                cv2.line(img, a, b, col, 1, cv2.LINE_AA)
+        for a in pts:
+            cv2.circle(img, a, 1, col, -1)
+    put("plate mm: yellow = commanded, cyan = real (from the ring)", 4, y0 + 12, (170, 170, 170), 0.36)
+    put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
+    put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
+    return np.vstack([top, img])
 
 _live = {"seq": 0, "item": None}
 _live_cv = threading.Condition()
@@ -649,13 +654,12 @@ def live_jpeg(item, fps):
     if msg:
         for col, th in (((0, 0, 0), 4), (((0, 255, 0) if st == "READY" else (0, 255, 255)), 1)):
             cv2.putText(big, msg, (6, big.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, th)
-    if bouncer is not None:
-        # the panel is redrawn every third frame: drawing it on every frame took the camera from 55 to
-        # 45 fps and added ~8 ms to the control chain (measured with the Pi's own viewer connected)
-        _panel["n"] += 1
-        if _panel["img"] is None or _panel["n"] % 3 == 0:
-            _panel["img"] = tele_panel(big.shape[1], t)
-        big = np.vstack([big, _panel["img"]])
+    # the panel is redrawn every third frame: drawing it on every frame took the camera from 55 to
+    # 45 fps and added ~8 ms to the control chain (measured with the Pi's own viewer connected)
+    _panel["n"] += 1
+    if _panel["img"] is None or _panel["n"] % 3 == 0:
+        _panel["img"] = tele_panel(big.shape[1], t)
+    big = np.vstack([big, _panel["img"]])
     return cv2.imencode(".jpg", big, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
 
 
@@ -688,6 +692,13 @@ def process():
         # Control
         update_robot_pos(x_t, y_t, x, y, valid, t_sensor)
         lat.done(t_det, time.perf_counter())
+        if cam.detector == "shape":
+            det, filt = cam.last_det, cam.last_xy
+        else:
+            det = filt = (x, y, getattr(cam, "last_radius", None)) if valid else None
+        sense.record(t_sensor or t_got, t_det, valid, det, filt, cam.mm_per_px, (x_t, y_t),
+                     z=bouncer.z if bouncer is not None else None,
+                     r_rest=bouncer.r_rest if bouncer is not None else None)
         if bouncer is not None:
             _record_bounce_frame(frame_copy, x, y, valid)
 
