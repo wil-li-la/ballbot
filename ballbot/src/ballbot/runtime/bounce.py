@@ -17,6 +17,23 @@ Physics (docs/bounce-plan.md):
   - Steering (mirror law): at the kick, tilt the plate so the impact changes the horizontal velocity
     from v_h to v_des = k (centre - landing point) / T_next: tilt ~ |dv| / ((1 + e) v_in), towards dv.
 
+Two drives (bounce.json "drive"):
+  - "sine" (default): the plate heaves open loop, h = sine_h_mid + sine_a_mm sin(2 pi sine_f_hz t), from
+    READY on. A periodic command makes the 0.2-0.3 s between seeing the ball and the plate moving
+    irrelevant: a ball dropped from about g / (8 f^2) locks onto the plate's period by itself when the
+    impact falls while the plate moves up. Each impact's phase in the plate's motion (command phase - sine_lag_deg, the lag measured
+    with tools/heave sine) is logged (event "phase="); sine_pll_gain > 0 shifts the sine at each impact so
+    that the next impact, predicted from this one's speed, meets the plate at sine_impact_phase_deg.
+    The steering tilt is computed at each impact for the next one and held through the flight.
+  - "kick": event-timed kicks as described above.
+
+Time: every measurement (z, x, y, impacts) carries the frame's sensor exposure time (t_meas, the same
+monotonic clock as time.perf_counter); only "is it time to send this command" uses the loop's own time.
+
+An impact counts only if the ball really flew: since the previous impact it must have been seen higher
+than the plate can carry it (the plate's own travel + lift_margin_mm). Without this a ball riding the
+heaving plate was counted as bouncing.
+
 States: WAIT (no ball, or ball resting -> balance PID) -> READY (ball held in the air, tracked: "OK -
 release") -> FLIGHT (falling/bouncing, kicks) -> END (lost or stopped; back to WAIT after end_s).
 
@@ -32,12 +49,25 @@ from pathlib import Path
 G = 9810.0  # mm/s^2
 
 DEFAULTS = {
+    "drive": "sine",          # "sine" = open-loop sinusoidal heave, "kick" = event-timed kicks
+    "sine_h_mid": 8.26,       # cm; the levelled balance height, so no extra levelling offsets are needed
+    "sine_a_mm": 6.0,         # commanded amplitude (the plate's real amplitude at sine_f_hz is smaller)
+    "sine_f_hz": 5.0,         # one bounce per period: apex g / (8 f^2) = 49 mm, impact speed g / (2 f)
+    "sine_lag_deg": 0.0,      # the plate's phase lag behind the command at sine_f_hz (tools/heave sine + heave_fit)
+    "sine_impact_phase_deg": 30.0,  # wanted phase of the PLATE's motion at the impact: 0 = rising through mid
+                              # (fastest), 90 = top. Stable bouncing needs the plate rising and slowing: 0-90
+    "sine_gain": 0.67,        # plate's real amplitude / commanded amplitude at sine_f_hz (same measurement)
+    "sine_pll_gain": 0.0,     # share of the predicted phase error removed per impact by shifting the sine
+                              # (the first impact removes all of it); 0 = pure open loop
+    "lift_margin_mm": 6.0,    # an impact counts only if the ball rose this far above the plate's own travel
     "h_rest": 8.26,           # levelled balance height (calibration.json)
     "h_base": 6.8,            # plate height between kicks, cm
     "h_top": 9.5,             # kick top, cm (max tilt there 5.5 deg; 1.4 deg at 10 cm)
     "lead_s": 0.23,           # command -> fastest upward plate motion
     "up_s": 0.15,             # how long h_top is commanded
-    "e": 0.7,
+    "e": 0.8,                 # ping-pong ball on a 5 mm acrylic plate: ~0.9 on a rigid block (ITTF: 30 cm ->
+                              # 24-26 cm), less the recoil of the ~100 g plate and its linkage; a drop on
+                              # this plate rebounded 49 mm from 74 mm (0.81)
     "u_kick_mm_s": 300.0,     # plate speed at a well-timed kick (0.15-0.45 m/s measured)
     "target_apex_mm": 120.0,  # wanted bounce height (ball bottom above the plate)
     "D_mm": 60.0,             # camera -> centre of the ball resting on the plate at h_base, set so that the
@@ -82,6 +112,29 @@ def _fit_flight(samples):
     return t0, a, b
 
 
+def _fit_gravity(samples):
+    """Free fit z = a + b t - g' t^2 / 2 of a flight's samples; returns g' (mm/s^2) or None. A flight is
+    a free fall, so g' / 9810 is the error of the height scale (D_mm): the scale check that needs no ruler."""
+    if len(samples) < 5:
+        return None
+    t0 = samples[0][0]
+    ts = [t - t0 for t, _ in samples]
+    n = len(ts)
+    S = [sum(t ** k for t in ts) for k in range(5)]
+    Y = [sum(z * t ** k for t, (_, z) in zip(ts, samples)) for k in range(3)]
+    # normal equations of z = a + b t + c t^2
+    M = [[S[0], S[1], S[2], Y[0]], [S[1], S[2], S[3], Y[1]], [S[2], S[3], S[4], Y[2]]]
+    for i in range(3):
+        piv = M[i][i]
+        if abs(piv) < 1e-12:
+            return None
+        for j in range(i + 1, 3):
+            f = M[j][i] / piv
+            M[j] = [a - f * b for a, b in zip(M[j], M[i])]
+    c2 = M[2][3] / M[2][2] if abs(M[2][2]) > 1e-12 else None
+    return None if c2 is None else -2.0 * c2
+
+
 def _landing_time(fit, z_c):
     """Time (absolute) when the fitted flight comes down to height z_c, or None."""
     t0, a, b = fit
@@ -116,9 +169,15 @@ class Bouncer:
         self.kick_u = (0.0, 0.0)
         self.z = None
         self.event = ""
+        self.r_rest = self.cfg["r_rest_px"]   # learnt while the ball rests on the plate (WAIT)
+        self._r_cfg = self.cfg["r_rest_px"]
+        self._rest_r = deque(maxlen=30)
+        self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
+        self.z_max = None                     # highest z since the last impact
+        self.steer_until = None
         lp = log_path or os.getenv("BALLBOT_BOUNCE_LOG", "/tmp/bounce.csv")
         self.log = open(lp, "w", buffering=1)
-        self.log.write("t,state,valid,x,y,r,z,xmm,ymm,h,ux,uy,t_next,kick_cmd_t,count,event\n")
+        self.log.write("t,state,valid,x,y,r,z,xmm,ymm,h,ux,uy,t_next,kick_cmd_t,count,event,t_meas\n")
 
     # ---------------------------------------------------------------- config
     def reload(self, force=False):
@@ -135,6 +194,8 @@ class Bouncer:
         except (OSError, ValueError) as e:
             print(f"[BOUNCE] {self.path} not applied: {e}", flush=True)
             return
+        if hasattr(self, "_r_cfg") and cfg["r_rest_px"] != self._r_cfg:
+            self.r_rest = self._r_cfg = cfg["r_rest_px"]       # edited in the file: drop the learnt value
         self.cfg = cfg
         print(f"[BOUNCE] {cfg}", flush=True)
 
@@ -157,11 +218,11 @@ class Bouncer:
         """Image radius range of the held ball (hand_z_mm), for the detector's size window."""
         c = self.cfg
         lo, hi = c["hand_z_mm"]
-        return (c["r_rest_px"] * c["D_mm"] / (c["D_mm"] + hi), c["r_rest_px"] * c["D_mm"] / (c["D_mm"] + lo))
+        return (self.r_rest * c["D_mm"] / (c["D_mm"] + hi), self.r_rest * c["D_mm"] / (c["D_mm"] + lo))
 
     def _height(self, r):
         c = self.cfg
-        return c["D_mm"] * (c["r_rest_px"] / r - 1.0)
+        return c["D_mm"] * (self.r_rest / r - 1.0)
 
     def _plane(self, x, y, z, mm_per_px, setpoint):
         """Image point of a ball at height z -> plate-plane mm relative to the setpoint (perspective: a
@@ -176,6 +237,38 @@ class Bouncer:
         self.flight.clear()
         self.xy.clear()
         self.z_min = None
+        self.z_max = None
+
+    @property
+    def sine(self):
+        return self.cfg["drive"] == "sine"
+
+    def _h_idle(self):
+        return self.cfg["sine_h_mid"] if self.sine else self.cfg["h_base"]
+
+    def _h_sine(self, now):
+        c = self.cfg
+        return c["sine_h_mid"] + 0.1 * c["sine_a_mm"] * math.sin(2 * math.pi * c["sine_f_hz"] * (now - self.t_sine0))
+
+    def _plate_travel(self):
+        """How far (mm) the plate itself can raise a ball that rides on it."""
+        c = self.cfg
+        return 2.0 * c["sine_a_mm"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
+
+    def _learn_rest(self, r):
+        """The image radius of the ball resting on the plate, from a steady second of it (WAIT). It depends
+        on the plate height and on where the lens sits, so it is measured, not configured."""
+        self._rest_r.append(r)
+        if len(self._rest_r) == self._rest_r.maxlen and max(self._rest_r) - min(self._rest_r) < 1.0:
+            m = sorted(self._rest_r)[len(self._rest_r) // 2]
+            if abs(m - self.r_rest) > 0.3:
+                print(f"[BOUNCE] r_rest {self.r_rest:.2f} -> {m:.2f} px (ball resting at h={self.h:.2f})", flush=True)
+                self.r_rest = m
+            self._rest_r.clear()
+
+    def _sine_phase(self, t):
+        """Phase of the plate's own motion at time t: the command's phase less the measured lag."""
+        return (360.0 * self.cfg["sine_f_hz"] * (t - self.t_sine0) - self.cfg["sine_lag_deg"]) % 360.0
 
     def _horizontal(self):
         """(position mm, velocity mm/s) of the ball in the plate plane, from the frames since the last impact."""
@@ -229,10 +322,14 @@ class Bouncer:
         return 0.0 if stt < 1e-9 else sum((p[0] - mt) * (p[1] - mz) for p in pts) / stt
 
     # ---------------------------------------------------------------- main step
-    def step(self, now, valid, x, y, r, mm_per_px, setpoint, pid_cmd):
-        """pid_cmd = (ux, uy): the balance PID's tilt (sin, image axes). Returns (ux, uy, h)."""
+    def step(self, now, valid, x, y, r, mm_per_px, setpoint, pid_cmd, t_meas=None):
+        """pid_cmd = (ux, uy): the balance PID's tilt (sin, image axes). Returns (ux, uy, h).
+        now = the loop's time (for sending commands); t_meas = when this frame was exposed (for everything
+        measured from it). Both on the time.perf_counter clock."""
         c = self.cfg
         self.event = ""
+        tm = now if t_meas is None else t_meas
+        self._tm = tm
         z = self._height(r) if (valid and r) else None
         self.z = z
         if z is not None:
@@ -240,7 +337,7 @@ class Bouncer:
             xm, ym = self._plane(x, y, z, mm_per_px, setpoint)
         lost = self.t_last_seen is None or now - self.t_last_seen > c["lost_s"]
         ux, uy = 0.0, 0.0
-        h = c["h_base"]
+        h = self._h_idle()
 
         if self.state == "WAIT":
             self.count = 0
@@ -250,6 +347,7 @@ class Bouncer:
                 ux, uy = pid_cmd                               # ball on the plate: balance it
                 self.message = "ball on the plate: balancing. Pick it up to start"
                 self._ready_n = 0
+                self._learn_rest(r)
             elif z is not None and c["hand_z_mm"][0] <= z <= c["hand_z_mm"][1]:
                 # the ball held in the fingertips (~15 cm up): a circle of that size, seen steadily
                 self._ready_n += 1
@@ -258,14 +356,19 @@ class Bouncer:
                     self._set("READY", now, "OK - release the ball")
                     self._reset_flight()
                     self._r_hist = []
+                    self.t_sine0 = now                         # the sine starts here, rising through mid
             else:
                 self._ready_n = 0
                 self.message = "detecting..."
+            if not (z is not None and z < c["impact_max_mm"]):
+                self._rest_r.clear()
         elif self.state == "READY":
             # Waiting for a falling ball: a track whose image radius keeps growing (coming closer).
+            if self.sine:
+                h = self._h_sine(now)
             if z is not None:
-                self.flight.append((now, z))
-                self.xy.append((now, xm, ym))
+                self.flight.append((tm, z))
+                self.xy.append((tm, xm, ym))
                 self.flight = self.flight[-6:]
                 self.xy = self.xy[-6:]
                 rs = self._r_hist = (getattr(self, "_r_hist", []) + [r])[-4:]
@@ -277,8 +380,11 @@ class Bouncer:
                     self.event = "drop"
                     self.t_last_impact = None
                     self.z_min = None
+                    self.z_max = None
                     self.plan = None
-                    self._predict_descent(now)
+                    self.steer_until = None
+                    if not self.sine:
+                        self._predict_descent(now)
             else:
                 self._r_hist = []
                 if lost and now - self.t_state > 0.3:
@@ -289,11 +395,13 @@ class Bouncer:
                 self.best = max(self.best, self.count)
                 self._set("END", now, f"lost the ball after {self.count} bounces (best {self.best})")
             elif z is not None:
-                self.flight.append((now, z))
-                self.xy.append((now, xm, ym))
+                self.flight.append((tm, z))
+                self.xy.append((tm, xm, ym))
                 if self.z_min is None or z < self.z_min[1]:
-                    self.z_min = (now, z)
-                since = now - (self.t_last_impact if self.t_last_impact is not None else self.t_state - 1.0)
+                    self.z_min = (tm, z)
+                if self.z_max is None or z > self.z_max:
+                    self.z_max = z
+                since = tm - (self.t_last_impact if self.t_last_impact is not None else tm - 1.0)
                 impact = False
                 if (self.z_min[1] < c["impact_max_mm"] and z > self.z_min[1] + c["impact_rise_mm"]
                         and since > c["min_flight_s"]):
@@ -303,23 +411,52 @@ class Bouncer:
                     v_in = -(fit[2] - G * (t_imp - fit[0])) if fit is not None else 0.0
                     if self.count == 0 and v_in < c["min_impact_v_mm_s"]:
                         v_in = math.sqrt(2 * G * c["drop_height_mm"])   # fall barely seen: assume the usual drop
-                    if v_in >= c["min_impact_v_mm_s"]:
+                    # a real flight: seen higher than the plate alone could have carried the ball
+                    lift = self.z_max - self.z_min[1]
+                    flew = self.count == 0 or lift >= self._plate_travel() + c["lift_margin_mm"]
+                    if not flew:
+                        self.event = f"no-lift {lift:.0f}mm"
+                    if flew and v_in >= c["min_impact_v_mm_s"]:
                         impact = True
                         idx = self.count + 1
                         kicked = idx in self.fired
                         self.count = idx
                         self.t_last_impact = t_imp
-                        self.event = f"impact v_in={v_in:.0f} kicked={int(kicked)}"
-                        print(f"[BOUNCE] #{idx} v_in={v_in:.0f} mm/s kicked={kicked}", flush=True)
+                        g_fit = _fit_gravity(before)
+                        self.event = (f"impact v_in={v_in:.0f} kicked={int(kicked)} lift={lift:.0f}"
+                                      + (f" g_fit={g_fit:.0f}" if g_fit is not None else ""))
+                        if self.sine:
+                            self.event += f" phase={self._sine_phase(t_imp):.0f}"
+                            # Phase lock: predict the next impact from this one's speed and shift the sine
+                            # so the plate is at the wanted phase then. The shift is sent now and acts one
+                            # plate delay later, which is still before that impact.
+                            w = 2 * math.pi * c["sine_f_hz"]
+                            u = w * c["sine_a_mm"] * c["sine_gain"] * math.cos(math.radians(c["sine_impact_phase_deg"]))
+                            t_nx = t_imp + 2 * (c["e"] * v_in + (1 + c["e"]) * u) / G
+                            err = (self._sine_phase(t_nx) - c["sine_impact_phase_deg"] + 180.0) % 360.0 - 180.0
+                            k = 1.0 if (idx == 1 and c["sine_pll_gain"] > 0) else c["sine_pll_gain"]
+                            if k > 0:
+                                # the plate would be later in its cycle than wanted -> delay the sine
+                                self.t_sine0 += k * err / (360.0 * c["sine_f_hz"])
+                                self.event += f" shift={k * err:.0f}"
+                        print(f"[BOUNCE] #{idx} {self.event}", flush=True)
                         self.message = f"bounces: {self.count}"
                         self.flight = [p for p in self.flight if p[0] > t_imp]
                         self.xy = [p for p in self.xy if p[0] > t_imp]
                         self.z_min = None
-                        if (idx + 1) not in self.fired:          # correct the plan with what was seen
+                        self.z_max = z
+                        if self.sine:
+                            # next impact one period on; steer for it now and hold through the flight
+                            T = 1.0 / c["sine_f_hz"]
+                            self.plan = {"idx": idx + 1, "t": t_imp + T, "v_in": 0.5 * G * T, "kick": False, "cmd": None}
+                            self.kick_u = self._steer(now)
+                            self.steer_until = now + 1.5 * T
+                        elif (idx + 1) not in self.fired:        # correct the plan with what was seen
                             self._plan_from(t_imp, v_in, idx, kicked)
                     else:
-                        self.z_min = (now, z)                   # noise / resting: not an impact
-                if not impact:
+                        self.z_min = (tm, z)                    # noise / resting / riding the plate: not an impact
+                        self.z_max = z
+                if not impact and not self.sine:
                     self._predict_descent(now)
                 # stopped bouncing: low for rest_s
                 n_rest = int(c["rest_s"] * 50)
@@ -340,7 +477,12 @@ class Bouncer:
                 else:
                     self.event = (self.event + " " if self.event else "") + f"kick#{p['idx']} skipped (late)"
                     self._plan_from(p["t"], p["v_in"], p["idx"], False)
-            if self.kick_end_t is not None and now < self.kick_end_t:
+            if self.sine:
+                if self.state == "FLIGHT":
+                    h = self._h_sine(now)
+                    if self.steer_until is not None and now < self.steer_until:
+                        ux, uy = self.kick_u
+            elif self.kick_end_t is not None and now < self.kick_end_t:
                 h = c["h_top"]
                 ux, uy = self.kick_u
             else:
@@ -388,9 +530,10 @@ class Bouncer:
         if not self.xy or self.t_next is None:
             return 0.0, 0.0
         (px, py), (vx, vy) = self._horizontal()
-        dt = max(self.t_next - now, 0.0)
+        dt = max(self.t_next - self.xy[-1][0], 0.0)              # from the last sample's own time
         lx, ly = px + vx * dt, py + vy * dt                      # predicted landing point, mm from centre
-        T = 2 * math.sqrt(2 * G * c["target_apex_mm"]) / G       # next flight time at the target height
+        # the flight after that landing: one sine period, or the target height's flight time
+        T = 1.0 / c["sine_f_hz"] if self.sine else 2 * math.sqrt(2 * G * c["target_apex_mm"]) / G
         vdx, vdy = -c["tilt_k"] * lx / T, -c["tilt_k"] * ly / T
         dvx, dvy = vdx - vx, vdy - vy
         v_in = (self.plan or {}).get("v_in") or 1000.0
@@ -403,12 +546,12 @@ class Bouncer:
 
     def _log(self, now, valid, x, y, r, z, ux, uy):
         xm = ym = ""
-        if self.xy and self.xy[-1][0] == now:
+        if self.xy and self.xy[-1][0] == self._tm:
             xm, ym = f"{self.xy[-1][1]:.1f}", f"{self.xy[-1][2]:.1f}"
         self.log.write(f"{now:.4f},{self.state},{int(bool(valid))},{x},{y},{(r or 0):.2f},"
                        f"{'' if z is None else f'{z:.1f}'},{xm},{ym},{self.h:.2f},{ux:.4f},{uy:.4f},"
                        f"{'' if self.t_next is None else f'{self.t_next:.4f}'},"
-                       f"{'' if self.kick_cmd_t is None else f'{self.kick_cmd_t:.4f}'},{self.count},{self.event}\n")
+                       f"{'' if self.kick_cmd_t is None else f'{self.kick_cmd_t:.4f}'},{self.count},{self.event},{self._tm:.4f}\n")
 
 
 def watch(bouncer, period_s=1.0):
