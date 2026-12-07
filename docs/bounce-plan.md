@@ -98,6 +98,16 @@ against the time it was sent), empty plate.
   is commanded for 0.14 s and re-timed on every frame, so the command flips up and down faster than
   the plate can answer. The plate's speed (~120 mm/s), not its stroke, is the limit: a bounce of
   period T needs 427 T mm/s at e 0.84, i.e. T <= 0.28 s.
+- **Rise redesigned (21:40): one committed step per impact.** The user saw the plate start moving only
+  at the third bounce. Causes: an impact is only seen ~0.14 s after it happened (most of a short
+  flight), the first prediction after it was ~30 ms late, and the 0.14 s ramp was re-timed every frame.
+  Now: a step (the servos run at their own speed) sent so the plate is half way up at the predicted
+  impact, held 50 ms past it, never re-timed; stroke = what the flight leaves time for,
+  v (T - 2 delay - hold) / 2; the next rise is planned from the prediction without waiting to see the
+  impact, starting from the first fall. Simulation with the measured plate (60 ms dead time, 120 mm/s):
+  from a 200 mm drop the plate is at full speed from the second impact on and 3 of 4 runs pass 10
+  bounces; from 120 mm the flights (< 0.26 s) leave no time for a stroke and it dies; at 90 mm/s it
+  dies. There is no margin: drop from 20 cm or higher.
 - The Pi reports `throttled=0x80000` (soft temperature limit has been hit); 65 C during these runs.
 
 ## The task
