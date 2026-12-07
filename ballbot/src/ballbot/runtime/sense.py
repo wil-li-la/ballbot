@@ -210,5 +210,5 @@ class SenseMonitor:
         chart(1, -s, s, "ball y mm", dots=[(YM, grey)], lines=[(YF, (255, 200, 0))], zero=0.0)
         chart(2, -10.0, 200.0, "ball height mm" + ("   white = impact seen, magenta = predicted" if marks else ""),
               lines=[(Z, (0, 255, 0))], dots=[(Z, (0, 255, 0))], zero=0.0, vmarks=marks)
-        chart(3, 0.0, 100.0, "latency ms: exposure -> detection done, each frame", lines=[(AGE, (255, 255, 255))])
+        chart(3, 0.0, 150.0, "latency ms: exposure -> detection done, each frame", lines=[(AGE, (255, 255, 255))])
         return img
