@@ -56,8 +56,10 @@ def run(cam, robot, latency, log=print):
     # Always arrive from below: the plate keeps ~5 mm of lost motion on a reversal, per leg, so where it
     # rests (height and lean) depends on where it came from. Level-commanded and empty, its ring centre
     # was found anywhere within 15 px from one start to the next (2026-12-07), and the setpoint with it.
-    robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT - 0.8)
-    end = time.perf_counter() + 0.6
+    # ... from well below: 1.5 cm, three times the lost motion, or a plate that was resting higher
+    # hardly comes down (0.8 cm left the centre 6 px and the radius 8 % off after a start from above)
+    robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT - 1.5)
+    end = time.perf_counter() + 0.8
     while time.perf_counter() < end:
         _frame(cam)
     robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT)
