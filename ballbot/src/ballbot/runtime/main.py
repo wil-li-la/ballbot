@@ -502,6 +502,8 @@ def predict(x, y, vel, now):
 stickers = StickerTracker() if RUN_MODE == "heave" else None
 _stk = {"corr": [0.0, 0.0, 0.0], "t": None, "log": None}
 STICKER_CORR_MAX = 30.0      # deg
+LEG_IO_DELAY_S = 0.12
+tele_legs = deque(maxlen=1500)   # (t, servo deg sent to s1 s2 s3, corner height mm of s1 s2 s3): ~80 s
 
 
 def sticker_servo(now, h):
@@ -536,6 +538,20 @@ def sticker_servo(now, h):
         _stk["log"].write("t,h,on,z1,z2,z3,c1,c2,c3,cx,cy\n")
     sh = (cam.plate.cx, cam.plate.cy) if (cam.plate is not None and cam.plate.valid) else (math.nan, math.nan)
     _stk["log"].write(f"{now:.4f},{h:.3f},{int(on)}," + ",".join(f"{v:.2f}" for v in (*rise, *_stk["corr"], *sh)) + "\n")
+    # Input -> output of each leg, for the dashboard and for fitting the map: the servo angle that was
+    # sent LEG_IO_DELAY_S ago (the legs start moving that long after a command) against the corner's
+    # height seen now.
+    sent = None
+    for row in reversed(tele_servo):
+        if row[0] <= now - LEG_IO_DELAY_S:
+            sent = row[1:]
+            break
+    if sent is not None:
+        tele_legs.append((now, *sent, *rise))
+        if _stk.get("io") is None:
+            _stk["io"] = open(os.getenv("BALLBOT_LEGS_IO_LOG", "/tmp/legs_io.csv"), "w", buffering=1)
+            _stk["io"].write("t,servo1_deg,servo2_deg,servo3_deg,z1_mm,z2_mm,z3_mm\n")
+        _stk["io"].write(f"{now:.4f}," + ",".join(f"{v:.2f}" for v in (*sent, *rise)) + "\n")
     _stk["h_corr"] = on
     return sticker_angles(h)
 
@@ -871,6 +887,7 @@ def live_snapshot(item, fps):
     p = cam.plate
     snap["plate"] = (p.cx, p.cy, p.r) if (p is not None and p.valid) else None
     snap["stickers"] = None
+    snap["legs_io"] = np.array(tele_legs, np.float64).reshape(-1, 7) if (stickers is not None and tele_legs) else None
     if stickers is not None and stickers.axis is not None:
         zs = stickers.rise_mm(RING_Z0_MM)
         snap["stickers"] = {"axis": stickers.axis,

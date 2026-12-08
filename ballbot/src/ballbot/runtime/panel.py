@@ -222,6 +222,78 @@ def _act(s, w, marks):
     return img
 
 
+LEG_NAMES = ("s1 (out 13)", "s2 (out 11)", "s3 (out 14)")
+
+
+def _legs_io(rows, w, h):
+    """Per leg: input = the pulse sent to its servo (us), output = its corner's height from the sticker
+    (mm, 0 = the reference at 8.26 cm). Green = while the pulse was falling (leg going up), orange =
+    while it was rising (leg going down), white = now. The gap between the two colours at one pulse is
+    that leg's lost motion; where a branch goes flat the leg has stopped following."""
+    img = np.full((h, w, 3), BG, np.uint8)
+    put = lambda text, x, y, col=(200, 200, 200), sc=0.4: cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, col, 1, cv2.LINE_AA)
+    put("each leg: INPUT pulse (us) -> OUTPUT its corner's height (mm, sticker)", 6, 12)
+    put("green = leg going up", 6, 26, (60, 200, 60))
+    put("orange = going down", 160, 26, (0, 150, 255))
+    put("white = now", 310, 26, (255, 255, 255))
+    us = 500.0 + rows[:, 1:4] * (2000.0 / 180.0)
+    z = rows[:, 4:7]
+    ok = ~np.isnan(z)
+    if not ok.any():
+        return img
+    zlo, zhi = float(np.nanmin(z)) - 1.0, float(np.nanmax(z)) + 1.0
+    zlo, zhi = min(zlo, -3.0), max(zhi, 3.0)
+    pw = w // 3
+    top, bot = 66, h - 46
+    for i in range(3):
+        x0, x1 = i * pw + 34, (i + 1) * pw - 8
+        u, zz, m = us[:, i], z[:, i], ok[:, i]
+        ulo, uhi = float(u.min()) - 5.0, float(u.max()) + 5.0
+        if uhi - ulo < 60.0:
+            mid = 0.5 * (ulo + uhi)
+            ulo, uhi = mid - 30.0, mid + 30.0
+        X = lambda v: int(x0 + (v - ulo) / (uhi - ulo) * (x1 - x0))
+        Y = lambda v: int(bot - (v - zlo) / (zhi - zlo) * (bot - top))
+        cv2.rectangle(img, (x0, top), (x1, bot), (70, 70, 70), 1)
+        if zlo < 0 < zhi:
+            cv2.line(img, (x0, Y(0.0)), (x1, Y(0.0)), (70, 70, 70), 1)
+        du = np.gradient(u) if len(u) > 2 else np.zeros_like(u)
+        dirn = np.zeros(len(u))                       # last direction the pulse moved in
+        last = 0.0
+        for k in range(len(u)):
+            if abs(du[k]) > 0.05:
+                last = -1.0 if du[k] < 0 else 1.0
+            dirn[k] = last
+        n = len(u)
+        px = (x0 + (u - ulo) / (uhi - ulo) * (x1 - x0)).astype(int)
+        py = (bot - (np.where(m, zz, 0.0) - zlo) / (zhi - zlo) * (bot - top)).astype(int)
+        fade = (0.45 + 0.55 * np.arange(n) / max(n - 1, 1))[:, None]
+        cols = np.where(dirn[:, None] < 0, (60, 200, 60), np.where(dirn[:, None] > 0, (0, 150, 255), (150, 150, 150))) * fade
+        keep = m & (py > top) & (py < bot - 1)
+        for dx_, dy_ in ((0, 0), (1, 0), (0, 1), (1, 1)):                # 2 x 2 px a point, drawn in one go
+            img[py[keep] + dy_, px[keep] + dx_] = cols[keep].astype(np.uint8)
+        k = n - 1
+        put(LEG_NAMES[i], x0, top - 16, (255, 255, 255), 0.45)
+        if m[k]:
+            cv2.circle(img, (X(u[k]), Y(zz[k])), 4, (255, 255, 255), 1)
+            put("%.0f us -> %+.1f mm" % (u[k], zz[k]), x0, top - 3, (255, 255, 255))
+        put("%.0f" % ulo, x0 - 4, bot + 13)
+        put("%.0f us" % uhi, x1 - 46, bot + 13)
+        put("%+.0f" % zhi, i * pw + 2, top + 8)
+        put("%+.0f" % zlo, i * pw + 2, bot)
+        # lost motion: the height gap between the two branches at the middle pulse
+        mid = 0.5 * (float(u.min()) + float(u.max()))
+        near = m & (np.abs(u - mid) < 0.08 * max(float(u.max() - u.min()), 1.0))
+        up_, dn_ = near & (dirn < 0), near & (dirn > 0)
+        if up_.sum() >= 3 and dn_.sum() >= 3:
+            gap = float(np.mean(zz[dn_]) - np.mean(zz[up_]))
+            put("gap up/down %.1f mm" % gap, x0 - 28, bot + 40, (0, 220, 255), 0.38)
+        good = zz[m]
+        if len(good) > 10:                                # robust ends: single bad readings do not count
+            put("%.1f mm per %.0f us" % (float(np.percentile(good, 98) - np.percentile(good, 2)), float(u.max() - u.min())), x0 - 28, bot + 27, (0, 220, 255), 0.38)
+    return img
+
+
 def render(s, mon):
     """The whole dashboard picture for snapshot s. mon = a SenseMonitor to draw the sense panel with
     (its rows are replaced by the snapshot's)."""
@@ -232,7 +304,10 @@ def render(s, mon):
         marks = [(t, (255, 255, 255)) for t in b["impacts"]] + [(t, (255, 0, 255)) for t in b["targets"] if t > s["now"] - 0.2]
     video = _video(s)
     w = video.shape[1]
-    left = np.vstack([video, mon.panel(w, s["now"], s["span"], s["ahead"], marks)])
+    lower = mon.panel(w, s["now"], s["span"], s["ahead"], marks)
+    if s.get("heave") and s.get("legs_io") is not None:      # act test with stickers: no ball charts
+        lower = _legs_io(s["legs_io"], w, lower.shape[0])
+    left = np.vstack([video, lower])
     act = _act(s, w, marks)
     if not (b or s.get("heave")):
         return np.vstack([left, act])
