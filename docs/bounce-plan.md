@@ -57,6 +57,23 @@ level plate (hold / triangle / sine / square) and the dashboard shows commanded 
 - `heave.json` `balance: true`: the same heave with a ball balanced; the tilt held at each height is the
   per-height level correction. NOT yet run with a ball. All mm here are ring-scale, not ruler-checked.
 
+### Heave with a ball balanced (2026-12-08, after the act fix)
+
+- First try (no levelling, triangle 7.2-9.4 cm): the ball's rest point wandered 34 mm and it fell near
+  9.4 cm: the legs do not rise alike, the tilt that keeps the ball centred changes with height.
+- Fix: `heave.json` `balance` + `level` learn the level map per height from the balanced ball
+  (`main.level_learn`, saved to `config/level_map.json`), and the lost-motion model starts from a known
+  state (`controller.wipe_lash`: all legs 24 deg down, then up).
+- Result, staircase 8.26 -> 9.45 -> 7.05 cm in 0.15 cm steps, 6 s each: ball kept on the plate from 9.45
+  down to 7.2 cm; lost at 7.05 cm, where the tilt needed (~8.5 deg) is more than the kinematics allow
+  there (7.3 deg). Total tilt needed: 2.3 deg at 9.45 cm, 7.5 / 4.9 deg at 8.26 cm (first / second
+  visit), 8.5 deg at 7.2 cm.
+- Open: the tilt needed at one height differs by ~2.6 deg with the direction it was reached from, so the
+  legs' lost motion differs per leg (the model is one fit for all three); the tilt grows towards the
+  bottom, which eats the tilt range there. Next: per-leg plays, then the same test rising fast.
+- The earlier heave runs with a ball and `level: false` let the old level-from-ball learner write a wrong
+  `level_ref.json` (restored by hand to the 13:36 value); heave no longer runs that learner.
+
 ## State at the earlier pause (2026-12-08 ~01:15, before the sense and plan rework)
 
 Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run

@@ -18,7 +18,7 @@ from .controller import RobotController, apply_cal
 from .robotKinematics import RobotKinematics
 from .kick import Kicker, watch as watch_kick
 from .bounce import Bouncer, watch as watch_bounce
-from .heave import Heaver, H0 as HEAVE_H0
+from .heave import Heaver, H0 as HEAVE_H0, angle_of as heave_angle_of
 from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
@@ -275,8 +275,7 @@ bouncer = None
 # heave = act test: the empty plate goes up and down as config/heave.json says, no ball control (heave.py)
 heaver = None
 if RUN_MODE == "heave":
-    robot.Goto_N_time_spherical(0.0, 0.0, HEAVE_H0 - 0.4)    # arrive at the reference height from below
-    time.sleep(0.5)
+    robot.wipe_lash([heave_angle_of(HEAVE_H0)] * 3)           # known lost-motion state, then up to the reference height
     heaver = Heaver(os.getenv("BALLBOT_HEAVE", str(REPO_ROOT / "config" / "heave.json")),
                     log=lambda m: print(m, flush=True))
 if RUN_MODE == "bounce":
@@ -338,7 +337,7 @@ def plate_cols():
 LEVEL_MAP_PATH = REPO_ROOT / "config" / "level_map.json"
 level_rows = []
 if LEVEL_MAP_PATH.exists():
-    level_rows = sorted(json.loads(LEVEL_MAP_PATH.read_text())["rows"])
+    level_rows = sorted(list(r) for r in json.loads(LEVEL_MAP_PATH.read_text())["rows"])
     print(f"[LEVEL] {len(level_rows)} heights from {LEVEL_MAP_PATH.name}", flush=True)
 
 
@@ -353,6 +352,36 @@ def level_at(h):
             k = (h - a[0]) / (b[0] - a[0])
             return a[1] + k * (b[1] - a[1]), a[2] + k * (b[2] - a[2])
     return level_rows[-1][1], level_rows[-1][2]
+
+
+# Level per height, from the ball (act test with "balance": true, "level": true): while the ball is balanced
+# and the plate is moved through its heights, the tilt the PID still has to hold is moved into the level
+# map at that height (shared between the two nearest rows), so the map becomes what keeps the ball at the
+# centre at every height. The legs do not rise alike: without it the ball's rest point wandered 34 mm and
+# the held tilt grew from 1.2 to 4.5 deg between 8.26 and 9.3 cm (2026-12-08). Saved to level_map.json.
+LEVEL_GRID = [round(6.6 + 0.2 * i, 2) for i in range(18)]      # 6.6 .. 10.0 cm
+_ll = {"saved": 0.0, "dirty": False}
+
+
+def level_learn(now, h, dux, duy):
+    global level_rows
+    if [r[0] for r in level_rows] != LEVEL_GRID:               # first use: the old map on the learning grid
+        level_rows = [[g, *level_at(g)] for g in LEVEL_GRID]
+    h = min(max(h, LEVEL_GRID[0]), LEVEL_GRID[-1])
+    i = min(int((h - LEVEL_GRID[0]) / 0.2), len(LEVEL_GRID) - 2)
+    k = (h - LEVEL_GRID[i]) / 0.2
+    for j, wgt in ((i, 1.0 - k), (i + 1, k)):
+        level_rows[j][1] += wgt * dux
+        level_rows[j][2] += wgt * duy
+    _ll["dirty"] = True
+    if now - _ll["saved"] > 10.0:
+        _ll["saved"], _ll["dirty"] = now, False
+        doc = {"measured": time.strftime("%Y-%m-%d %H:%M"), "rows": [[r[0], round(r[1], 5), round(r[2], 5)] for r in level_rows],
+               "note": "learned with a ball balanced while the plate moved through its heights (demo.sh heave, balance + level); "
+                       "tilt (ux, uy) in image axes, added to every command at that height"}
+        tmp = LEVEL_MAP_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=1) + "\n")
+        tmp.replace(LEVEL_MAP_PATH)
 
 
 # Level from the ball. The camera cannot see what "level" is (only where the ring is in its picture); a ball
@@ -397,6 +426,11 @@ def level_from_ball(now, valid, err_mm, speed, ux, uy):
     _bl["t"] = now
     still = (bouncer is None and traj.state in ("center", "settle") and valid and err_mm is not None
              and err_mm < 25.0 and speed is not None and speed < 45.0)
+    if heaver is not None:                         # act test: the level is learned per height instead
+        if (heaver.cfg["balance"] and heaver.cfg["level"] and valid and err_mm is not None and err_mm < 45.0
+                and speed is not None and speed < 80.0):
+            level_learn(now, tele_state["h"] or HEAVE_H0, BALL_LEVEL_RATE * dt * ux, BALL_LEVEL_RATE * dt * uy)
+        return
     if not still:
         _bl["since"] = None
         return

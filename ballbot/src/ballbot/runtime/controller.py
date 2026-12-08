@@ -301,6 +301,26 @@ class RobotController:
             st["cmd"] = c
         return st["cmd"]
 
+    def wipe_lash(self, angles, down=24.0, ramp_s=0.8, hold_s=0.3):
+        """Put the legs' lost motion in a known state: lower all three by `down` deg from the model angles
+        given (slowly: a ball may be on the plate) and tell the model. More than twice the widest play, so
+        whatever state the legs were left in is wiped out; without it the model starts from a guess that
+        can be ~5 deg off per leg, i.e. the same command gives a plate tilted several degrees differently
+        from one start to the next (2026-12-08: a ball rested at the centre at 1.2 deg of command in one
+        run and 8.4 deg in the next)."""
+        m = self.cal.get("lost_motion")
+        if not (self.armed and self.hw_enabled and m):
+            return
+        names = ("s1", "s2", "s3")
+        steps = max(1, int(ramp_s / 0.02))
+        for i in range(1, steps + 1):
+            c = [a + e + down * i / steps for a, e in zip(angles, self.extra_offsets)]
+            self._force_servo_angles(*(apply_cal(v, self.cal[n]) for v, n in zip(c, names)))
+            time.sleep(ramp_s / steps)
+        time.sleep(hold_s)
+        for n, v in zip(names, c):               # every play has been dragged to the rising side
+            self._plays[n] = {"z": [v - r for r in m["r"]], "cmd": v}
+
     def _force_servo_angles(self, s1, s2, s3):
         """Input is SERVO space angles."""
         if not self.hw_enabled:
