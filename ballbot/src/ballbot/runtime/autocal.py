@@ -67,7 +67,9 @@ def run(cam, robot, latency, log=print):
     # 1. Rest: ring with the plate commanded level. Exposure is frozen first: the empty-plate view taken
     # below is compared with every later frame (the 0.6 s that follow let the frozen settings take effect).
     ctl = cam.lock_exposure()
-    log(f"[AUTOCAL] exposure locked: {ctl['ExposureTime']} us, gain {ctl['AnalogueGain']:.2f}")
+    log(f"[AUTOCAL] exposure locked: {ctl['ExposureTime']} us, gain {ctl['AnalogueGain']:.2f} "
+        f"(digital was {ctl['digital_gain']:.2f}), colour gains {[round(v, 2) for v in ctl.get('ColourGains', ())]}, "
+        f"lux {ctl['lux']}" + ("" if ctl["settled"] else "  WARN auto exposure had not settled in 4 s"))
     end = time.perf_counter() + 0.6
     while time.perf_counter() < end:
         _frame(cam)

@@ -263,12 +263,29 @@ class Camera:
         The empty-plate view is only comparable with later frames taken the same way: with auto
         exposure left on, a head over the plate changed the gain and 90 % of the plate read as
         "changed" (2026-12-08), which switches the comparison off. Returns what was locked."""
-        md = self.picam2.capture_metadata()
-        ctl = {"AeEnable": False, "ExposureTime": int(md["ExposureTime"]), "AnalogueGain": float(md["AnalogueGain"])}
+        # Auto exposure and white balance must have settled first: locked 3 s after the camera started,
+        # the picture once came out half as bright and blue (2026-12-08). Settled = total exposure and
+        # colour gains within 3 % over 15 frames in a row; 4 s at most.
+        def state(md):
+            return (md["ExposureTime"] * md["AnalogueGain"] * md.get("DigitalGain", 1.0),) + tuple(md.get("ColourGains", ()))
+        first, n, end, settled = None, 0, time.perf_counter() + 4.0, False
+        while time.perf_counter() < end:
+            md = self.picam2.capture_metadata()
+            cur = state(md)
+            if first is not None and all(abs(a - b) <= 0.03 * b for a, b in zip(cur, first)):
+                n += 1
+                if n >= 15:
+                    settled = True
+                    break
+            else:
+                first, n = cur, 0
+        # the digital gain auto exposure was applying goes into the analogue gain: fixed exposure has none
+        ctl = {"AeEnable": False, "ExposureTime": int(md["ExposureTime"]),
+               "AnalogueGain": float(md["AnalogueGain"] * md.get("DigitalGain", 1.0))}
         if "ColourGains" in md:
             ctl.update(AwbEnable=False, ColourGains=tuple(float(v) for v in md["ColourGains"]))
         self.picam2.set_controls(ctl)
-        return ctl
+        return dict(ctl, settled=settled, digital_gain=float(md.get("DigitalGain", 1.0)), lux=md.get("Lux"))
 
     def set_background(self, frames, unknown=()):
         """Keep the view of the empty plate (frames: BGR frames taken with nothing on it).
