@@ -45,6 +45,8 @@ def load_calibration(path: str | Path) -> dict:
     except Exception as e:
         raise RuntimeError(f"Failed to parse calibration file {p}: {e}")
 
+BACKLASH_EPS = 0.2     # deg the command must come back before the take-up changes side
+
 def _ensure_fields(cal: dict) -> dict:
     """Ensure required keys exist and coerce numeric types."""
     for s in ("s1", "s2", "s3"):
@@ -56,9 +58,10 @@ def _ensure_fields(cal: dict) -> dict:
         c.setdefault("zero", 0.0)
         c.setdefault("min", 0.0)
         c.setdefault("max", 180.0)
+        c.setdefault("backlash", 0.0)
 
         # Coerce types
-        for k in ("neutral", "gain", "offset", "zero", "min", "max"):
+        for k in ("neutral", "gain", "offset", "zero", "min", "max", "backlash"):
             c[k] = float(c.get(k, 0.0))
     return cal
 
@@ -129,6 +132,7 @@ class RobotController:
 
         # Extra per-servo model-angle offsets (deg) on top of calibration.json, e.g. levelling at another height
         self.extra_offsets = (0.0, 0.0, 0.0)
+        self._lash = {}                      # per servo: see _take_up
         self.last_servo = None
 
         # Debug / bookkeeping
@@ -217,6 +221,7 @@ class RobotController:
         if not self.hw_enabled:
             return
 
+        a1, a2, a3 = (self._take_up(n, a) for n, a in (("s1", a1), ("s2", a2), ("s3", a3)))
         c1 = apply_cal(a1, self.cal["s1"])
         c2 = apply_cal(a2, self.cal["s2"])
         c3 = apply_cal(a3, self.cal["s3"])
@@ -233,6 +238,22 @@ class RobotController:
                 print(f"CMD servo: {cmd[0]:.3f}, {cmd[1]:.3f}, {cmd[2]:.3f}", flush=True)
                 self._last_cmd = cmd
                 self._last_print_t = now
+
+    def _take_up(self, name, a):
+        """Lost motion of one leg, taken up in the command. calibration.json "backlash" (deg) = how far that
+        servo's command must turn back before the leg follows (measured with the camera, tools/legsweep.py:
+        leg s2 ignored the first ~3 deg after every reversal, so one commanded angle left the plate in two
+        attitudes ~3 deg apart). The command leads by half of it in the direction it is moving; the
+        direction flips only after the command has come back BACKLASH_EPS deg, so noise does not toggle it."""
+        w = self.cal[name].get("backlash", 0.0)
+        if not w:
+            return a
+        st = self._lash.setdefault(name, [a, 0.0])           # [command at the last turn or so far, direction]
+        if a > st[0] + (BACKLASH_EPS if st[1] < 0 else 0.0):
+            st[0], st[1] = a, 1.0
+        elif a < st[0] - (BACKLASH_EPS if st[1] > 0 else 0.0):
+            st[0], st[1] = a, -1.0
+        return a + st[1] * w / 2.0
 
     def _force_servo_angles(self, s1, s2, s3):
         """Input is SERVO space angles."""
