@@ -49,7 +49,11 @@ DEFAULTS = {"wave": "hold", "h_cm": H0, "lo_cm": 7.4, "hi_cm": 9.2, "period_s": 
             # "map": True (unit "cm") = each leg's angle comes from its own measured map of corner height
             # against servo angle (config/leg_map.json, runtime/legmap.py) in place of the kinematics; "linear" =
             # that map's straight line per leg (no up / down branches). "servo" then corrects on top of it
-            "map": False}
+            "map": False,
+            # "drive": True = through the drive layer every mode can use (main.drive_pose: the legs' lines,
+            # the same speed for every corner, sticker feedback while still); "tilt": [deg, image direction
+            # of the side to lower] then holds that tilt; drive_v_max_mm_s 0 = no speed limit
+            "drive": False, "tilt": None, "drive_v_max_mm_s": 0.0, "drive_feedback": True}
 
 
 def _angle_table():

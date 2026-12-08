@@ -18,7 +18,7 @@ from .controller import RobotController, apply_cal
 from .robotKinematics import RobotKinematics
 from .kick import Kicker, watch as watch_kick
 from .bounce import Bouncer, watch as watch_bounce
-from .heave import Heaver, H0 as HEAVE_H0, angle_of as heave_angle_of
+from .heave import Heaver, H0 as HEAVE_H0, angle_of as heave_angle_of, height_of as heave_height_of
 from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
@@ -500,15 +500,109 @@ def predict(x, y, vel, now):
 
 # Each leg's height held by feedback from its sticker (act test, heave.json "servo": true). The reference
 # (edges of the level plate at 8.26 cm) is taken once, in the first seconds of the run.
-stickers = StickerTracker() if RUN_MODE == "heave" else None
+# Which way a plate pose becomes servo angles (docs/bounce-spec.md D3): "model" = the kinematics as they
+# are, "map" = through each leg's measured line (drive_pose below). bounce.json "drive_layer", or
+# BALLBOT_DRIVE for balance / circle; the act test asks per heave.json ("drive": true).
+DRIVE_LAYER = os.getenv("BALLBOT_DRIVE") or (bouncer.cfg.get("drive_layer") if bouncer is not None else None) or "model"
+stickers = StickerTracker() if (RUN_MODE == "heave" or DRIVE_LAYER == "map") else None
 _stk = {"corr": [0.0, 0.0, 0.0], "t": None, "log": None}
 STICKER_CORR_MAX = 30.0      # deg
 LEG_MODEL_MM_PER_DEG = 0.8
 LEG_MAP_PATH = REPO_ROOT / "config" / "leg_map.json"
-leg_map = LegMap(LEG_MAP_PATH) if (RUN_MODE == "heave" and LEG_MAP_PATH.exists()) else None
+leg_map = LegMap(LEG_MAP_PATH) if LEG_MAP_PATH.exists() else None
+if DRIVE_LAYER == "map" and leg_map is None:
+    print(f"[DRIVE] no {LEG_MAP_PATH}: the kinematics are used", flush=True)
+    DRIVE_LAYER = "model"
 LEG_SHIFT = [apply_cal(0.0, {**robot.cal[n], "min": -1e9, "max": 1e9}) for n in ("s1", "s2", "s3")]
 LEG_IO_DELAY_S = 0.12
 tele_legs = deque(maxlen=1500)   # (t, servo deg sent to s1 s2 s3, corner height mm of s1 s2 s3): ~80 s
+
+
+DRIVE_START_LEVEL_S = 6.0    # bounce: the first seconds level at HEAVE_H0, feedback on (spec C2)
+DRIVE_SLOW_MM = 1.0          # feedback only while no corner was asked to move more than this in ...
+DRIVE_SLOW_S = 0.3           # ... the last DRIVE_SLOW_S
+DRIVE_CORR_MAX = 15.0        # deg
+_drv = {"corr": [0.0, 0.0, 0.0], "t": None, "cmd": None, "hist": deque(), "log": None, "n": -1, "t0": None,
+        "clamp_said": 0.0}
+
+
+def drive_cfg(key, default):
+    c = bouncer.cfg if bouncer is not None else (heaver.cfg if heaver is not None else {})
+    return c.get(key, default)
+
+
+def drive_pose(now, theta, phi, h):
+    """The one way from a plate pose to the servos when the drive layer is "map" (docs/bounce-spec.md D1-D5).
+    The kinematics give each leg's model angle for the pose; that angle stands for a corner height (the
+    height of the level plate with that angle); each leg's own measured line turns the height into the
+    servo angle. On top, while the pose is nearly still, each leg is corrected from its sticker."""
+    kin = robot.robot
+    kin.solve_inverse_kinematics_spherical(theta, phi, h)
+    want = [(heave_height_of(math.degrees(math.pi * 0.5 - t)) - HEAVE_H0) * 10.0 for t in (kin.theta1, kin.theta2, kin.theta3)]
+    # a tilt asks the legs to move against each other, and there each leg gives less than when all move
+    # together (measured 2026-12-08: 0.7 / 0.3-0.6 / ~0.1 of the asked change for s1 / s2 / s3 at 5 deg):
+    # the part of each corner's height that differs from the mean is scaled up per leg
+    tg = drive_cfg("drive_tilt_gain", None)
+    if tg:
+        mean = sum(want) / 3.0
+        want = [mean + g * (w - mean) for g, w in zip(tg, want)]
+    lo, hi = leg_map.range_mm
+    clamped = any(w < lo or w > hi for w in want)
+    want = [min(max(w, lo), hi) for w in want]
+    if clamped and now - _drv["clamp_said"] > 5.0:
+        _drv["clamp_said"] = now
+        print(f"[DRIVE] pose h={h:.2f} tilt={theta:.1f} asks corners outside the map's {lo:+.1f}..{hi:+.1f} mm: clamped", flush=True)
+    dt = 0.0 if _drv["t"] is None else min(now - _drv["t"], 0.1)
+    _drv["t"] = now
+    # every corner at the same speed at most: the legs move 0.4-1.2 mm per servo degree, so a step sent to
+    # all three tilts the plate while it travels
+    vmax = float(drive_cfg("drive_v_max_mm_s", 0.0))
+    cmd = _drv["cmd"]
+    if cmd is None or vmax <= 0.0:
+        cmd = list(want)
+    else:
+        step = [w - c for w, c in zip(want, cmd)]
+        m = max(abs(v) for v in step)
+        f = 1.0 if m <= vmax * dt or m == 0.0 else vmax * dt / m
+        cmd = [c + f * v for c, v in zip(cmd, step)]
+    _drv["cmd"] = cmd
+    hist = _drv["hist"]
+    hist.append((now, cmd))
+    while hist and hist[0][0] < now - DRIVE_SLOW_S:
+        hist.popleft()
+    slow = max(abs(a - b) for a, b in zip(hist[0][1], cmd)) < DRIVE_SLOW_MM
+    s, rise, used = stickers, [math.nan] * 3, 0
+    if s is not None and s.axis is not None:
+        if s.w0 is None:
+            s.d0, s.w0, s.mid0 = [0.0] * 3, list(leg_map.w0), [0.0] * 3
+        rise = s.rise_mm(RING_Z0_MM)
+        if _stk.get("upd", 0) != _drv["n"]:                # a new reading of the stickers
+            dts = 0.0 if _drv["t0"] is None else min(now - _drv["t0"], 0.2)
+            _drv["n"], _drv["t0"] = _stk.get("upd", 0), now
+            if slow and bool(drive_cfg("drive_feedback", True)):
+                for i in range(3):
+                    if rise[i] == rise[i]:                 # a sticker not seen leaves its leg alone
+                        g = float(drive_cfg("servo_gain", 2.0)) * min(LEG_MODEL_MM_PER_DEG / abs(leg_map.line[i][1]), 4.0)
+                        c = _drv["corr"][i] - g * (cmd[i] - rise[i]) * dts
+                        _drv["corr"][i] = min(max(c, -DRIVE_CORR_MAX), DRIVE_CORR_MAX)
+                        used += 1
+    # "branch": each leg's two measured curves (going up / going down), so a turn jumps the play; else its line
+    servo = leg_map.servo_deg(cmd) if drive_cfg("drive_map", "line") == "branch" else leg_map.servo_deg_line(cmd)
+    robot.lash_mode, robot.extra_offsets = None, (0.0, 0.0, 0.0)
+    robot.set_motor_angles(*(a - sh + c for a, sh, c in zip(servo, LEG_SHIFT, _drv["corr"])))
+    if _drv["log"] is None:
+        _drv["log"] = open(os.getenv("BALLBOT_DRIVE_LOG", "/tmp/drive.csv"), "w", buffering=1)
+        _drv["log"].write("t,h,theta,phi,w1,w2,w3,c1,c2,c3,z1,z2,z3,k1,k2,k3,slow,fb,clamp\n")
+    _drv["log"].write(f"{now:.4f},{h:.3f},{theta:.2f},{phi:.1f}," + ",".join(f"{v:.2f}" for v in (*want, *cmd, *rise, *_drv["corr"]))
+                      + f",{int(slow)},{used},{int(clamped)}\n")
+
+
+def use_drive():
+    if leg_map is None:
+        return False
+    if heaver is not None:
+        return bool(heaver.cfg.get("drive")) and heaver.angle is None
+    return DRIVE_LAYER == "map"
 
 
 def sticker_servo(now, h):
@@ -629,6 +723,8 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
         if not balancing:
             PID.sum_err_x = PID.sum_err_y = 0.0     # no integral wind-up while the ball is held or flying
+        if DRIVE_LAYER == "map" and now - _drv.setdefault("start", now) < DRIVE_START_LEVEL_S:
+            ux, uy, h = 0.0, 0.0, HEAVE_H0          # level first, where the stickers correct the rest pose
     if bouncer is None:
         err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
         speed = math.hypot(*vel_mm) if vel_mm is not None else None
@@ -639,6 +735,10 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         servo_angles = sticker_servo(now, h)
         if not heaver.cfg["balance"]:
             ux = uy = 0.0
+            if heaver.cfg.get("tilt"):             # [deg, image direction of the side to lower]: drive test
+                td, tp = heaver.cfg["tilt"]
+                ux = math.sin(math.radians(td)) * math.cos(math.radians(tp))
+                uy = math.sin(math.radians(td)) * math.sin(math.radians(tp))
             PID.sum_err_x = PID.sum_err_y = 0.0
     level_from_ball(now, valid, math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None,
                     math.hypot(*vel_mm) if vel_mm is not None else None, ux, uy)
@@ -647,7 +747,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         cmd_hist.pop(0)
     lx, ly = level_at(h)                           # ... plus what it takes to be level at this height
     vx_, vy_ = level_servo(valid)                  # ... and what the camera says is still missing
-    if heaver is None or heaver.cfg["level"]:
+    if (heaver is None or heaver.cfg["level"]) and not use_drive():
         ux, uy = ux + lx + vx_ + ball_level[0], uy + ly + vy_ + ball_level[1]
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
@@ -669,7 +769,9 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     if heaver is not None:
         robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
         robot.open_clamps = not heaver.cfg["clamp"]
-    if servo_angles is not None:
+    if use_drive():
+        drive_pose(now, theta, phi, h)
+    elif servo_angles is not None:
         robot.set_motor_angles(*servo_angles)   # act test, each leg held by its sticker
     elif heaver is not None and heaver.angle is not None:
         robot.set_motor_angles(*heaver.angle)   # act test, unit "deg": no kinematics
@@ -974,10 +1076,12 @@ def process():
 
         # Vision
         x, y, valid = cam.coordinate(frame_copy, t_sensor)
-        if stickers is not None and cam.plate is not None and cam.plate.valid:
+        # bounce / balance: only while no ball is seen (7 ms, and a ball or hand may cover a sticker)
+        if stickers is not None and cam.plate is not None and cam.plate.valid and (RUN_MODE == "heave" or not valid):
             _stk["n"] = _stk.get("n", 0) + 1
             if _stk["n"] % 3 == 0:                 # ~18 a second: 7 ms on the Pi, and the loop it feeds is slow
                 stickers.update(frame_copy, (cam.plate.cx, cam.plate.cy), cam.plate.r)
+                _stk["upd"] = _stk.get("upd", 0) + 1
         t_det = time.perf_counter()
         live_publish(frame_copy, x, y, valid, t_sensor)
         if count % 25 == 0:

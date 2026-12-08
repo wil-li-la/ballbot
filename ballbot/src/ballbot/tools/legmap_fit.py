@@ -49,10 +49,11 @@ def fit(rows):
                 if new != last:
                     last, turn = new, a[k - 1]
             d[k], since[k] = last, abs(a[k] - turn)
+        play = min(PLAY_DEG, 0.22 * float(a.max() - a.min()))       # a leg that moves far per degree turns sooner
         grid = np.arange(np.floor(a.min()), np.ceil(a.max()) + 0.01, BIN_DEG)
         leg = {"servo_deg": [round(float(g), 2) for g in grid]}
         for key, sign in (("z_up", -1.0), ("z_down", 1.0)):         # going up = the angle falls
-            m = (d == sign) & (since > PLAY_DEG) & ~np.isnan(z)
+            m = (d == sign) & (since > play) & ~np.isnan(z)
             zz = np.full(len(grid), np.nan)
             for j, g in enumerate(grid):
                 q = m & (np.abs(a - g) <= BIN_DEG)
@@ -76,7 +77,7 @@ def fit(rows):
             leg[key + "_rms_mm"] = round(float(np.sqrt(np.mean(res ** 2))), 2)
         # the straight line through the middle of the two curves: the angle that gives 0 mm, and mm per deg
         mid = 0.5 * (np.array(leg["z_up"]) + np.array(leg["z_down"]))
-        k = (grid > grid[0] + PLAY_DEG) & (grid < grid[-1] - PLAY_DEG)
+        k = (grid > grid[0] + play) & (grid < grid[-1] - play)
         slope, icpt = np.polyfit(grid[k], mid[k], 1)
         leg["mm_per_deg"], leg["deg_at_0"] = round(float(slope), 4), round(float(-icpt / slope), 2)
         leg["line_rms_mm"] = round(float(np.sqrt(np.mean((mid[k] - (slope * grid[k] + icpt)) ** 2))), 2)
