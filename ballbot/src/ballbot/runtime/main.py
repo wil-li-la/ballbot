@@ -235,6 +235,7 @@ if os.environ.get("BALLBOT_AUTOCAL", "1") == "1":
 # State
 x, y = cam.center
 x_t, y_t = cam.center   # plate centre in the camera frame
+bounce_centre = [float(x_t), float(y_t)]     # bounce mode: the ring's centre now, lightly smoothed
 # Live levelling (bounce mode, plate empty and waiting): the ring's centre is held on the centre the
 # calibration measured, by tilting. The plate's rest attitude is not repeatable (lost motion in each
 # leg: level-commanded, its ring centre landed anywhere within +-4 px = +-1.4 deg from one start to the
@@ -528,8 +529,15 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         rr = bouncer.r_rest
         cam.acquire_r = ([bouncer.hand_r_range(), (0.85 * rr, 1.2 * rr)]
                          if bouncer.state == "WAIT" else None)
+        # The centre the bounce steers to is the plate's own, where the ring is now: the plate shifts in the
+        # picture with its height and tilt (20-30 px between waiting and pushing, 2026-12-08), so a centre
+        # fixed at the calibration's was 15-23 mm off the real one and the steering aimed there.
+        p = cam.plate
+        if p is not None and p.valid:
+            bounce_centre[0] += 0.3 * (p.cx - bounce_centre[0])
+            bounce_centre[1] += 0.3 * (p.cy - bounce_centre[1])
         ux, uy, h = bouncer.step(now, valid, raw_x, raw_y, getattr(cam, "last_radius", None) if valid else None,
-                                 k, (x_t, y_t), (ux, uy), t_meas=t_frame)
+                                 k, tuple(bounce_centre), (ux, uy), t_meas=t_frame)
         cam.set_flight(bouncer.state in ("READY", "FLIGHT"))
         balancing = (bouncer.state in ("WAIT", "END") and bouncer.z is not None
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
@@ -797,7 +805,7 @@ def live_snapshot(item, fps):
     now = rows[-1][0] if rows else time.perf_counter()
     span, ahead = (TELE_S, TELE_AHEAD_S) if bouncer is not None else (TELE_S_SENSE, 0.0)
     snap = {"t": t, "frame": frame, "x": x, "y": y, "valid": valid, "r": r, "win": win, "st": st, "z": z,
-            "msg": msg, "count": count, "fps": fps, "center": (x_t, y_t), "now": now, "span": span, "ahead": ahead,
+            "msg": msg, "count": count, "fps": fps, "center": tuple(bounce_centre) if bouncer is not None else (x_t, y_t), "now": now, "span": span, "ahead": ahead,
             "sense_rows": [q for q in list(sense.rows) if q[0] > now - max(span, sense.WINDOW_S) - 0.5],
             "sense_events": list(sense.events), "r_rest": sense.r_rest,
             "tele": f32([q for q in rows if q[0] > now - span - 0.5], 5),
