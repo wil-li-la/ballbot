@@ -672,6 +672,7 @@ def live_snapshot(item, fps):
             "servo": f32([q for q in list(tele_servo) if q[0] > now - span - 0.5], 4),
             "theta": tele_state["theta"], "phi": tele_state["phi"], "r0": tele_state["r0"], "h0": tele_state["h0"],
             "last_servo": robot.last_servo, "bounce": None}
+    snap["task"] = task_status(valid)
     if bouncer is not None:
         snap["bounce"] = {"state": bouncer.state, "e": bouncer.cfg["e"], "drive": bouncer.cfg["drive"],
                           "lead": bouncer.cfg["push_lead_s"], "dead": bouncer.cfg["push_dead_s"],
@@ -679,6 +680,26 @@ def live_snapshot(item, fps):
                           "impacts": list(tele_impacts), "targets": list(getattr(bouncer, "ramp_targets", None) or ()),
                           "bounces": [dict(b) for b in tele_bounces], "plan": f32(plan_ahead(now, ahead), 5)}
     return pickle.dumps(snap, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def task_status(valid):
+    """(task, what it is doing now, colour key) for the dashboard's status bar."""
+    if bouncer is not None:
+        words = {"WAIT": "waiting: hold the ball over the plate", "READY": "ready: release the ball",
+                 "FLIGHT": "bouncing", "END": "attempt over"}
+        return ("BOUNCE", words.get(bouncer.state, bouncer.state), "go" if bouncer.state == "FLIGHT" else "wait")
+    st = traj.state
+    if RUN_MODE == "circle" or st != "center":
+        if st == "settle":
+            return ("CIRCLE", "waiting to start: " + ("ball not still at the centre yet" if valid else "put the ball on the plate"), "wait")
+        if st == "countdown":
+            return ("CIRCLE", f"starting in {traj.message}", "wait")
+        if st == "circle":
+            return ("CIRCLE", f"circling: {traj.message}", "go")
+        if st == "exit":
+            return ("CIRCLE", "last lap done: back to the centre", "go")
+        return ("CIRCLE", (traj.message or "run ended") + ": holding the centre", "idle")
+    return ("BALANCE", "holding the ball at the centre" if valid else "no ball on the plate", "go" if valid else "wait")
 
 
 def process():

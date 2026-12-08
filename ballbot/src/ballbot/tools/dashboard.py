@@ -100,6 +100,12 @@ while True:
         continue
     shown = n
     img = panel.render(snap, mon)
+    task = snap.get("task")
+    if task:                                       # status bar: which task, and what it is doing now
+        name, text, key = task
+        colour = {"go": (60, 170, 60), "wait": (0, 150, 230), "idle": (110, 110, 110)}[key]
+        cv2.rectangle(img, (0, 0), (img.shape[1], 34), colour, -1)
+        cv2.putText(img, f"{name}  |  {text}", (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
     age = (time.monotonic() - snap["t"]) * 1e3
     ages = (ages + [age])[-30:]
     label = "picture age %.0f ms (median %.0f)" % (age, sorted(ages)[len(ages) // 2])
