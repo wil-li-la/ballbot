@@ -250,9 +250,11 @@ level_live = [0.0, 0.0]
 def level_servo(valid):
     """One step of the levelling loop; returns the tilt (ux, uy) it holds."""
     p = cam.plate
-    # (not with the lost-motion model: there the level map learned from the ball is what levels the plate,
-    # and the ring's centre at level is not the same at every height)
-    if (bouncer is not None and bouncer.state in ("WAIT", "END") and not valid and robot.lash_mode != "model"
+    # Also with the lost-motion model (2026-12-08): the level map learned from the ball before the legs
+    # had their own models tilted the plate 7-11 deg at the waiting height (ring 15-25 px off centre);
+    # without it the ring stays within ~5 px in x and ~10 px in y over 7.7-9.0 cm, and this loop takes
+    # out that rest while the plate waits.
+    if (bouncer is not None and bouncer.state in ("WAIT", "END") and not valid
             and p is not None and p.valid):
         ex, ey = p.cx - LEVEL_REF[0], p.cy - LEVEL_REF[1]
         if math.hypot(ex, ey) < 30.0:                   # a tilt towards image u moves the ring by +gain * u
