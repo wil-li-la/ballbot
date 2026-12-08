@@ -248,6 +248,7 @@ class Bouncer:
         self._rest_u = deque(maxlen=30)
         self.level_ok = False                 # level learned from a resting ball since the start
         self._level_n = 0
+        self.level_stamp = 0                  # counts the steady windows since the level was learned
         self._level_prev = None
         self.level_u = (0.0, 0.0)             # tilt (sin, image axes) that holds a resting ball still at this height
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
@@ -605,6 +606,8 @@ class Bouncer:
             same = self._level_prev is not None and math.hypot(mx - self._level_prev[0], my - self._level_prev[1]) < 0.009
             self._level_n = self._level_n + 1 if (same or self._level_n == 0) else 1
             self._level_prev = (mx, my)
+            if self._level_n >= 3:
+                self.level_stamp += 1
             if self._level_n >= 3 and not self.level_ok:
                 self.level_ok = True
                 print(f"[BOUNCE] level from the resting ball: tilt held {math.degrees(math.asin(min(1.0, math.hypot(*self.level_u)))):.2f} deg "
@@ -617,6 +620,9 @@ class Bouncer:
         self._rest_r.append(r)
         if len(self._rest_r) == self._rest_r.maxlen and max(self._rest_r) - min(self._rest_r) < 1.0:
             m = sorted(self._rest_r)[len(self._rest_r) // 2]
+            # r_rest is the radius at the waiting height; seen from further away here, it is converted
+            dh = (self.h - self._h_idle()) * 10.0
+            m *= (self.cfg["D_mm"] + dh) / self.cfg["D_mm"]
             if abs(m - self.r_rest) > 0.3:
                 print(f"[BOUNCE] r_rest {self.r_rest:.2f} -> {m:.2f} px (ball resting at h={self.h:.2f})", flush=True)
                 self.r_rest = m
@@ -700,7 +706,9 @@ class Bouncer:
             self.plan = None
             self.fired = set()
             if z is not None and z < c["impact_max_mm"]:
-                ux, uy = pid_cmd                               # ball on the plate: balance it
+                ux, uy = pid_cmd                               # ball on the plate: balance it ...
+                h = c["h_rest"]                                # ... at the balance mode's height: at the low
+                self._t_bal = now                              # waiting height no corner can go down to tilt
                 if c["level_first"] and not self.level_ok:
                     self.message = f"levelling with the ball ({min(self._level_n, 3)}/3): leave it on the plate"
                 else:
@@ -725,6 +733,8 @@ class Bouncer:
                 self.message = "detecting..."
             if not (z is not None and z < c["impact_max_mm"]):
                 self._rest_r.clear()
+                if now - getattr(self, "_t_bal", -1e9) < 0.5 and self.state == "WAIT":
+                    h = c["h_rest"]                            # the ball hidden for a moment: stay up
         elif self.state == "READY":
             # Waiting for a falling ball: a track whose image radius keeps growing (coming closer).
             if self.sine:
@@ -905,6 +915,7 @@ class Bouncer:
         elif self.state == "END":
             if z is not None and z < c["impact_max_mm"]:
                 ux, uy = pid_cmd
+                h = c["h_rest"]
             if now - self.t_state > c["end_s"]:
                 self._set("WAIT", now)
                 self._ready_n = 0

@@ -547,7 +547,12 @@ def drive_pose(now, theta, phi, h):
         mean = sum(want) / 3.0
         want = [mean + g * (w - mean) for g, w in zip(tg, want)]
     lo, hi = leg_map.range_mm
-    clamped = any(w < lo or w > hi for w in want)
+    # a corner outside what the legs reach: the tilt is kept and the whole plate moves up or down (a ball
+    # rolls off a plate that cannot tilt; a few mm of height costs little). Only a tilt wider than the
+    # whole range is cut per corner.
+    shift = max(0.0, lo - min(want)) - max(0.0, max(want) - hi) if max(want) - min(want) <= hi - lo else 0.0
+    want = [w + shift for w in want]
+    clamped = any(w < lo - 1e-6 or w > hi + 1e-6 for w in want)
     want = [min(max(w, lo), hi) for w in want]
     if clamped and now - _drv["clamp_said"] > 5.0:
         _drv["clamp_said"] = now
@@ -602,7 +607,29 @@ def use_drive():
         return False
     if heaver is not None:
         return bool(heaver.cfg.get("drive")) and heaver.angle is None
-    return DRIVE_LAYER == "map"
+    return DRIVE_LAYER == "map" and not _bal["on"]
+
+
+# Bounce with the map drive: a ball resting on the plate is balanced at 8.26 cm with the balance PID. Once it
+# lies still, the servo angles that hold it are the level plate at 8.26 cm: they become each line's angle
+# at 0 mm.
+_bal = {"on": False, "stamp": 0}
+LEVEL_FROM_BALL_S = 1.5
+LEVEL_FROM_BALL_MAX_DEG = 12.0
+
+
+def lines_from_ball(now):
+    rows = [r[1:4] for r in tele_servo if r[0] > now - LEVEL_FROM_BALL_S]
+    if len(rows) < 20:
+        return
+    new = [sum(r[i] for r in rows) / len(rows) for i in range(3)]
+    old = [a0 for a0, _ in leg_map.line]
+    if max(abs(a - b) for a, b in zip(new, old)) > LEVEL_FROM_BALL_MAX_DEG:
+        print(f"[DRIVE] level from the ball {[round(v, 1) for v in new]} deg is far from the lines' {[round(v, 1) for v in old]}: not used", flush=True)
+        return
+    leg_map.line = [(a, k_) for a, (_, k_) in zip(new, leg_map.line)]
+    _drv["corr"] = [0.0, 0.0, 0.0]
+    print(f"[DRIVE] level from the resting ball: lines' angle at 0 mm {[round(v, 1) for v in old]} -> {[round(v, 1) for v in new]} deg", flush=True)
 
 
 def sticker_servo(now, h):
@@ -723,6 +750,14 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                      and bouncer.z < bouncer.cfg["impact_max_mm"])
         if not balancing:
             PID.sum_err_x = PID.sum_err_y = 0.0     # no integral wind-up while the ball is held or flying
+        if DRIVE_LAYER == "map":
+            # (tried 2026-12-08: balancing through the kinematics path here, as balance mode does. Its servo
+            # offsets and vision level are from before the leg was re-fitted: s2 over-corrected and threw
+            # the ball. The resting ball is balanced through the lines, at 8.26 cm.)
+            if bouncer.level_stamp != _bal["stamp"]:
+                _bal["stamp"] = bouncer.level_stamp
+                lines_from_ball(now)
+            bouncer.level_u = (0.0, 0.0)            # the level is in the lines, not added as a tilt
         if DRIVE_LAYER == "map" and now - _drv.setdefault("start", now) < DRIVE_START_LEVEL_S:
             ux, uy, h = 0.0, 0.0, HEAVE_H0          # level first, where the stickers correct the rest pose
     if bouncer is None:
