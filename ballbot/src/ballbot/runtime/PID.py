@@ -28,6 +28,13 @@ class PIDcontroller:
         # Anti-windup / dropout behavior
         self.I_MAX = 788.0   # mm*s (was 2000 px*s at 0.394 mm/px)
         self.dropout_decay = 0.90  # 0.9 -> ramps toward 0 in ~10 cycles
+        # A dropout shorter than this is a missed frame, not a lost ball: the command and the integral are
+        # held. (2026-12-08: the detector missed single frames twice a second, each one zeroed the integral
+        # after a median 0.34 s of life, so a plate that rests 3-5 deg off level was never compensated and
+        # the ball sat 11-19 mm from the setpoint.)
+        self.dropout_hold_s = 0.3
+        self.last_valid_time = None
+        self.last_cmd = (0.0, 0.0)
 
     def pid(self, target, current, valid=True, velocity=None):
         """target, current in mm; velocity: the ball's (vx, vy) in mm/s from a tracker, if there is one. The setpoint is fixed, so
@@ -35,6 +42,10 @@ class PIDcontroller:
         new_time = time.perf_counter()
         dt = (new_time - self.last_time) if self.last_time is not None else (1/50)
         dt = max(0.005, min(0.05, dt))  # clamp dt for stable D/I
+
+        if not valid and self.last_valid_time is not None and new_time - self.last_valid_time < self.dropout_hold_s:
+            self.last_time = new_time
+            return self.last_cmd
 
         if not valid:
             # Don’t integrate/derivative on junk input. Ramp output toward 0.
@@ -45,6 +56,7 @@ class PIDcontroller:
             self.sum_err_x = 0.0
             self.sum_err_y = 0.0
             self.last_time = new_time
+            self.last_cmd = (0.0, 0.0)
 
             # When theta=0, phi is irrelevant; keep 0 for determinism
             return 0.0, 0.0
@@ -91,5 +103,7 @@ class PIDcontroller:
         self.prev_out_x = filtered_x
         self.prev_out_y = filtered_y
         self.last_time = new_time
+        self.last_valid_time = new_time
+        self.last_cmd = (theta, phi)
 
         return theta, phi
