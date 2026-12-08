@@ -521,7 +521,7 @@ tele_legs = deque(maxlen=1500)   # (t, servo deg sent to s1 s2 s3, corner height
 DRIVE_START_LEVEL_S = 6.0    # bounce: the first seconds level at HEAVE_H0, feedback on (spec C2)
 DRIVE_SLOW_MM = 1.0          # feedback only while no corner was asked to move more than this in ...
 DRIVE_SLOW_S = 0.3           # ... the last DRIVE_SLOW_S
-DRIVE_CORR_MAX = 15.0        # deg
+DRIVE_CORR_MAX = 25.0        # deg
 _drv = {"corr": [0.0, 0.0, 0.0], "t": None, "cmd": None, "hist": deque(), "log": None, "n": -1, "t0": None,
         "clamp_said": 0.0}
 
