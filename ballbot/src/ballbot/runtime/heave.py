@@ -42,7 +42,10 @@ DEFAULTS = {"wave": "hold", "h_cm": H0, "lo_cm": 7.4, "hi_cm": 9.2, "period_s": 
             # jog (tools/dashboard /jog, finding the mechanism's own end stops by hand): "legs_deg" = one
             # model angle per leg, held; "clamp": False lets the servos use their whole 0-180 deg instead of
             # calibration.json's min / max
-            "legs_deg": None, "clamp": True}
+            "legs_deg": None, "clamp": True,
+            # "servo": True = each leg's height is held by feedback from its sticker (runtime/stickers.py):
+            # the leg's angle is corrected at servo_gain deg/s per mm that its corner is off the height asked
+            "servo": False, "servo_gain": 2.0}
 
 
 def _angle_table():

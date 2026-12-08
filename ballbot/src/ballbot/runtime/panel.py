@@ -42,6 +42,46 @@ def _video(s):
     if valid:
         cv2.circle(big, (int(x * S), int(y * S)), max(1, int(r * S)), (0, 255, 0), 2)
         cv2.drawMarker(big, (int(x * S), int(y * S)), (0, 255, 0), cv2.MARKER_CROSS, 10, 1)
+    # Is the plate over the camera? white = the picture's centre (the camera's axis), magenta = the
+    # plate's centre computed from its ring this frame, with the ring it was fitted to.
+    P = lambda px, py: (int(round(px * S)), int(round(py * S)))
+    cam_c = (s["frame"].shape[1] / 2.0, s["frame"].shape[0] / 2.0)
+    cv2.drawMarker(big, P(*cam_c), (255, 255, 255), cv2.MARKER_CROSS, 22, 1)
+    cv2.circle(big, P(*cam_c), 5, (255, 255, 255), 1)
+    lines = []
+    pl = s.get("plate")
+    if pl:
+        cv2.circle(big, P(pl[0], pl[1]), int(round(pl[2] * S)), (255, 0, 255), 1)
+        cv2.drawMarker(big, P(pl[0], pl[1]), (255, 0, 255), cv2.MARKER_TILTED_CROSS, 16, 2)
+        cv2.line(big, P(*cam_c), P(pl[0], pl[1]), (255, 0, 255), 1)
+        lines.append("plate centre %+.1f, %+.1f px from the camera centre" % (pl[0] - cam_c[0], pl[1] - cam_c[1]))
+    k = s.get("stickers")
+    if k and k.get("axis"):                             # the three stickers: inner edge, sides, corner height
+        for (ang, d, w, mid, z) in k["legs"]:
+            if d != d:
+                continue
+            ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+            ex, ey = k["axis"][0] + d * ca, k["axis"][1] + d * sa
+            col = (0, 220, 255)
+            if w == w:
+                for u in (mid - w / 2.0, mid + w / 2.0):
+                    a_ = P(ex + 3 * ca - u * sa, ey + 3 * sa + u * ca)
+                    b_ = P(ex + 11 * ca - u * sa, ey + 11 * sa + u * ca)
+                    cv2.line(big, a_, b_, col, 2)
+                cv2.line(big, P(ex - (mid - w / 2.0) * sa, ey + (mid - w / 2.0) * ca),
+                         P(ex - (mid + w / 2.0) * sa, ey + (mid + w / 2.0) * ca), col, 2)
+            if z == z:
+                tx, ty = P(ex - 24 * ca, ey - 24 * sa)
+                for c_, th in (((0, 0, 0), 3), (col, 1)):
+                    cv2.putText(big, "%+.1f" % z, (tx - 18, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45, c_, th, cv2.LINE_AA)
+        zs = [z for (_, _, _, _, z) in k["legs"] if z == z]
+        if len(zs) == 3:
+            lines.append("corner heights (mm, stickers): %.1f apart = %s" % (max(zs) - min(zs), "LEVEL" if max(zs) - min(zs) < 2.0 else "TILTED"))
+            if pl:
+                lines[0] += " (sideways, not a tilt)" if max(zs) - min(zs) < 2.0 else ""
+    for i, text in enumerate(lines):
+        for c_, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+            cv2.putText(big, text, (6, big.shape[0] - 46 - 16 * (len(lines) - 1 - i)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, c_, th, cv2.LINE_AA)
     head = "BALL r=%.1f" % r if valid else "NO BALL"
     if s["z"] is not None:
         head += " z=%.0fmm" % s["z"]

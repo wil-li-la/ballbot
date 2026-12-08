@@ -24,7 +24,8 @@ from .debug_overlay import draw_legend
 from . import autocal
 from .trajectory import Trajectory
 from .sense import SenseMonitor
-from .panel import RING_PX_PER_MM
+from .panel import RING_PX_PER_MM, RING_Z0_MM
+from .stickers import StickerTracker, LEGS as STICKER_LEGS
 from .bounce import DEFAULTS as BOUNCE_DEFAULTS
 
 #-----------------------------
@@ -496,6 +497,53 @@ def predict(x, y, vel, now):
     return (x + vx * tau + A * dpx, y + vy * tau + A * dpy), (vx + A * dvx, vy + A * dvy)
 
 
+# Each leg's height held by feedback from its sticker (act test, heave.json "servo": true). The reference
+# (edges of the level plate at 8.26 cm) is taken once, in the first seconds of the run.
+stickers = StickerTracker() if RUN_MODE == "heave" else None
+_stk = {"corr": [0.0, 0.0, 0.0], "t": None, "log": None}
+STICKER_CORR_MAX = 30.0      # deg
+
+
+def sticker_servo(now, h):
+    """Model angles for the three legs with the sticker feedback applied, or None when it is off."""
+    s = stickers
+    if s is None or s.axis is None:
+        return None
+    if s.d0 is None:
+        if heaver.at_ref(now) and s.fresh:
+            s.fresh = False
+            if s.take_reference():
+                print(f"[STICKERS] reference at {HEAVE_H0} cm: edges {[round(v, 1) for v in s.d0]} px, widths "
+                      f"{[round(v, 1) for v in s.w0]} px (25 mm each)", flush=True)
+        return None
+    if not s.fresh:                                # no new measurement this frame: hold
+        return sticker_angles(h)
+    s.fresh = False
+    dt = 0.0 if _stk["t"] is None else min(now - _stk["t"], 0.1)
+    _stk["t"] = now
+    want = (h - HEAVE_H0) * 10.0                     # mm above the reference, the same for every corner
+    rise = s.rise_mm(RING_Z0_MM)
+    on = bool(heaver.cfg["servo"]) and heaver.angle is None and not heaver.cfg["balance"]
+    if on:
+        for i in range(3):
+            if rise[i] == rise[i]:                 # corner lower than wanted = raise = a smaller model angle
+                c = _stk["corr"][i] - float(heaver.cfg["servo_gain"]) * (want - rise[i]) * dt
+                _stk["corr"][i] = min(max(c, -STICKER_CORR_MAX), STICKER_CORR_MAX)
+    else:
+        _stk["corr"] = [0.0, 0.0, 0.0]
+    if _stk["log"] is None:
+        _stk["log"] = open(os.getenv("BALLBOT_STICKER_LOG", "/tmp/stickers.csv"), "w", buffering=1)
+        _stk["log"].write("t,h,on,z1,z2,z3,c1,c2,c3,cx,cy\n")
+    sh = (cam.plate.cx, cam.plate.cy) if (cam.plate is not None and cam.plate.valid) else (math.nan, math.nan)
+    _stk["log"].write(f"{now:.4f},{h:.3f},{int(on)}," + ",".join(f"{v:.2f}" for v in (*rise, *_stk["corr"], *sh)) + "\n")
+    _stk["h_corr"] = on
+    return sticker_angles(h)
+
+
+def sticker_angles(h):
+    return [heave_angle_of(h) + c for c in _stk["corr"]] if _stk.get("h_corr") else None
+
+
 def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     raw_x, raw_y = x, y
     now = time.perf_counter()
@@ -549,8 +597,10 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
         speed = math.hypot(*vel_mm) if vel_mm is not None else None
         h = kicker.height(now, err_mm, speed)
+    servo_angles = None
     if heaver is not None:                         # act test: level plate, height from config/heave.json
         h = heaver.height(now, valid)
+        servo_angles = sticker_servo(now, h)
         if not heaver.cfg["balance"]:
             ux = uy = 0.0
             PID.sum_err_x = PID.sum_err_y = 0.0
@@ -583,7 +633,9 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     if heaver is not None:
         robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
         robot.open_clamps = not heaver.cfg["clamp"]
-    if heaver is not None and heaver.angle is not None:
+    if servo_angles is not None:
+        robot.set_motor_angles(*servo_angles)   # act test, each leg held by its sticker
+    elif heaver is not None and heaver.angle is not None:
         robot.set_motor_angles(*heaver.angle)   # act test, unit "deg": no kinematics
     else:
         robot.Goto_N_time_spherical(theta, phi, h)
@@ -816,6 +868,14 @@ def live_snapshot(item, fps):
             "theta": tele_state["theta"], "phi": tele_state["phi"], "r0": tele_state["r0"], "h0": tele_state["h0"],
             "last_servo": robot.last_servo, "bounce": None}
     snap["task"] = task_status(valid)
+    p = cam.plate
+    snap["plate"] = (p.cx, p.cy, p.r) if (p is not None and p.valid) else None
+    snap["stickers"] = None
+    if stickers is not None and stickers.axis is not None:
+        zs = stickers.rise_mm(RING_Z0_MM)
+        snap["stickers"] = {"axis": stickers.axis,
+                            "legs": [(ang, stickers.d[i], stickers.w[i], stickers.mid[i], zs[i])
+                                     for i, (_, ang) in enumerate(STICKER_LEGS)]}
     snap["heave"] = None
     if heaver is not None:
         snap["heave"] = {**heaver.cfg, "h": tele_state["h"],
@@ -877,6 +937,10 @@ def process():
 
         # Vision
         x, y, valid = cam.coordinate(frame_copy, t_sensor)
+        if stickers is not None and cam.plate is not None and cam.plate.valid:
+            _stk["n"] = _stk.get("n", 0) + 1
+            if _stk["n"] % 3 == 0:                 # ~18 a second: 7 ms on the Pi, and the loop it feeds is slow
+                stickers.update(frame_copy, (cam.plate.cx, cam.plate.cy), cam.plate.r)
         t_det = time.perf_counter()
         live_publish(frame_copy, x, y, valid, t_sensor)
         if count % 25 == 0:
