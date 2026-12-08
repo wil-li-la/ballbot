@@ -156,6 +156,11 @@ class Camera:
         self.ball_hsv_rim = [np.array(v, np.uint8) for v in hsv["rim"]]
         self.last_fill = None            # blob area / fitted disc area: ~1 = whole ball, less = partly hidden
         self.color_confirm = 2           # consecutive frames with the ball before it is reported
+        # A rolling ball has inertia: when a reported track misses a frame, its predicted position is
+        # reported (valid) for up to coast_s instead of "no ball". Same for every detector and task; not in
+        # flight, where a constant-velocity prediction is wrong at every bounce. coasted = this frame is one.
+        self.coast_s = 0.25
+        self.coasted = False
         self._color_n = 0
         self.acquire_support = 0.7       # stricter arc support to start a new track
         self.confirm_frames = 3          # consecutive detections before the track is reported
@@ -377,10 +382,22 @@ class Camera:
              self.confirm_frames, self.min_hits) = self._roll
             self._roll = None
 
+    def _coast(self, pred, now, tracked):
+        """The track's predicted (x, y, r) for a frame without a detection, or None when there is nothing
+        to coast on: no reported track, a ball in flight, or the last sighting older than coast_s."""
+        if (pred is None or not tracked or self._roll is not None or self.last_radius is None
+                or now - self._kf_last_meas > self.coast_s):
+            return None
+        h, w = self._frame_hw
+        self.coasted = True
+        return (min(max(pred[0], 0.0), w - 1.0), min(max(pred[1], 0.0), h - 1.0), self.last_radius)
+
     def coordinate(self, image, t=None):
         """t = when the frame was exposed (last_sensor_t, perf_counter seconds). The tracker's filter runs
         on that time, so its velocity does not depend on how long each frame waited to be processed."""
         self.frame_t = time.perf_counter() if t is None else t
+        self.coasted = False
+        self._frame_hw = image.shape[:2]
         if self.plate is not None:
             self.plate.update(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
         if self.detector == "shape":
@@ -479,10 +496,12 @@ class Camera:
         self._hits.append(best is not None)
         self.last_det = best
         if best is None:
-            self._confirm = 0
             if len(self._hits) == self.hit_window and sum(self._hits) < self.min_hits:
                 self._established = False
-            return self._report(None, "shape")
+            held = self._coast(pred, now, self._established)
+            if held is None:
+                self._confirm = 0
+            return self._report(held, "shape")
         self._kf_update(best[0], best[1], now)
         self._last_meas_xy = (float(best[0]), float(best[1]))
         self._trk_r = float(best[2])
@@ -516,9 +535,11 @@ class Camera:
         det = self._color_circle(image)
         self.last_det = det
         if det is None:
-            self._color_n = 0
-            self._kf_predict(now)                 # lets the track time out
-            return self._report(None, "color")
+            pred = self._kf_predict(now)          # also lets the track time out
+            held = self._coast(pred, now, self._color_n >= self.color_confirm)
+            if held is None:
+                self._color_n = 0
+            return self._report(held, "color")
         cx, cy, r = det
         pred = self._kf_predict(now)
         if pred is not None and math.hypot(cx - pred[0], cy - pred[1]) > 3.0 * self.gate_px:

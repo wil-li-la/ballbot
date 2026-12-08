@@ -128,7 +128,12 @@ def load_pid(path: str, defaults: dict) -> dict:
 # Initialize subsystems (order matters)
 # ----------------------------
 
-cam = Camera()
+# One way of finding the ball for all three tasks (balance, circle, bounce): by its colour (config/camera.json
+# ball_hsv), tracked with a constant-velocity filter that carries the report over missed frames (camera.coast_s).
+# BALLBOT_DETECTOR=shape finds it by its round outline instead (any colour of ball), with the same tracking.
+# Until 2026-12-08 balance and circle used shape and bounce used colour: shape took 28-40 ms a frame (25 loops/s
+# against 54), missed 6 % of frames at rest and lost the ball on the first circle run of the day.
+cam = Camera(detector=os.environ.get("BALLBOT_DETECTOR", "color"))
 model = RobotKinematics()
 robot = RobotController(model)   # calibration.json auto-loads inside controller
 robot.arm()
@@ -279,9 +284,6 @@ if RUN_MODE == "bounce":
     cam.r_tol_px, cam.r_tol_rel, cam.r_pred_slope = 2.5, 0.25, False
     cam.interior_std_max, cam.interior_edge_max = 24.0, 0.2
     cam.max_candidates, cam.min_hits = 6, 4
-    # Bounce finds the ball by its colour (user's decision 2026-12-08; BALLBOT_BOUNCE_DETECTOR=shape for the
-    # old way, whose settings are the lines above). The startup calibration above still used the shape detector.
-    cam.detector = os.environ.get("BALLBOT_BOUNCE_DETECTOR", "color")
 print(f"[MODE] {RUN_MODE}", flush=True)
 
 # Sense telemetry for the panel under the live view, in every mode (see sense.py). The height scale is
