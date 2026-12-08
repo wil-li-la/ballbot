@@ -116,7 +116,10 @@ class RobotController:
         if self.hw_enabled:
             self.kit = ServoKit(channels=16)
             self.s1 = self.kit.servo[13]
-            self.s2 = self.kit.servo[15]
+            # s2 = the leg the comments and docs call "ch15". Since 2026-12-08 it is plugged into board
+            # output 11: output 15 stopped driving it (its PWM register still followed the commands, the leg
+            # did not move; the same servo on output 11 moved the ring 10 px on a 5 deg wiggle).
+            self.s2 = self.kit.servo[11]
             self.s3 = self.kit.servo[14]
             for s in (self.s1, self.s2, self.s3):
                 # MG995: 180 deg over 500-2500 us. (Until 2026-12-07 this said 270, so every servo turned

@@ -64,7 +64,10 @@ def run(cam, robot, latency, log=print):
         _frame(cam)
     robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT)
 
-    # 1. Rest: ring with the plate commanded level
+    # 1. Rest: ring with the plate commanded level. Exposure is frozen first: the empty-plate view taken
+    # below is compared with every later frame (the 0.6 s that follow let the frozen settings take effect).
+    ctl = cam.lock_exposure()
+    log(f"[AUTOCAL] exposure locked: {ctl['ExposureTime']} us, gain {ctl['AnalogueGain']:.2f}")
     end = time.perf_counter() + 0.6
     while time.perf_counter() < end:
         _frame(cam)

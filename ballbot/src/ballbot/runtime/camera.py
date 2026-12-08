@@ -258,6 +258,18 @@ class Camera:
         self.picam2.close()
         cv2.destroyAllWindows()
 
+    def lock_exposure(self):
+        """Freeze exposure time, gain and white balance at what auto exposure has settled on.
+        The empty-plate view is only comparable with later frames taken the same way: with auto
+        exposure left on, a head over the plate changed the gain and 90 % of the plate read as
+        "changed" (2026-12-08), which switches the comparison off. Returns what was locked."""
+        md = self.picam2.capture_metadata()
+        ctl = {"AeEnable": False, "ExposureTime": int(md["ExposureTime"]), "AnalogueGain": float(md["AnalogueGain"])}
+        if "ColourGains" in md:
+            ctl.update(AwbEnable=False, ColourGains=tuple(float(v) for v in md["ColourGains"]))
+        self.picam2.set_controls(ctl)
+        return ctl
+
     def set_background(self, frames, unknown=()):
         """Keep the view of the empty plate (frames: BGR frames taken with nothing on it).
         unknown: circles (x, y, r) where something already lay on the plate; there the view is not known
