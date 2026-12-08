@@ -1,7 +1,7 @@
 {
   "drive": "push",
   "ramp_h_lo": 6.9,
-  "ramp_stroke_mm": 22.0,
+  "ramp_stroke_mm": 21.0,
   "ramp_adapt": 0.5,
   "sine_h_mid": 9.0,
   "sine_a_mm": 8.0,
@@ -63,9 +63,9 @@
   "steer_freeze_s": 0.1,
   "drive_layer": "map",
   "drive_tilt_gain": [
-    1.4,
-    2.0,
-    3.0
+    1.0,
+    1.0,
+    1.0
   ],
   "drive_v_max_mm_s": 0.0,
   "drive_feedback": true

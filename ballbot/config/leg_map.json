@@ -1,7 +1,7 @@
 {
  "note": "per leg: servo angle (deg, as sent) -> its corner's height (mm, 0 = 8.26 cm), going up / going down",
  "range_mm": [
-  -13.5,
+  -14.0,
   7.5
  ],
  "legs": {
