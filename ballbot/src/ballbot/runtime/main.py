@@ -18,6 +18,7 @@ from .controller import RobotController, apply_cal
 from .robotKinematics import RobotKinematics
 from .kick import Kicker, watch as watch_kick
 from .bounce import Bouncer, watch as watch_bounce
+from .heave import Heaver, H0 as HEAVE_H0
 from .PID import PIDcontroller
 from .debug_overlay import draw_legend
 from . import autocal
@@ -268,9 +269,16 @@ traj = Trajectory(os.getenv("BALLBOT_TRAJ", str(REPO_ROOT / "config" / "trajecto
 RUN_MODE = os.environ.get("BALLBOT_MODE", "balance")
 if RUN_MODE == "circle":
     traj.start()
-elif RUN_MODE not in ("balance", "bounce"):
-    raise SystemExit(f"[MODE] unknown BALLBOT_MODE={RUN_MODE!r} (balance | circle | bounce)")
+elif RUN_MODE not in ("balance", "bounce", "heave"):
+    raise SystemExit(f"[MODE] unknown BALLBOT_MODE={RUN_MODE!r} (balance | circle | bounce | heave)")
 bouncer = None
+# heave = act test: the empty plate goes up and down as config/heave.json says, no ball control (heave.py)
+heaver = None
+if RUN_MODE == "heave":
+    robot.Goto_N_time_spherical(0.0, 0.0, HEAVE_H0 - 0.4)    # arrive at the reference height from below
+    time.sleep(0.5)
+    heaver = Heaver(os.getenv("BALLBOT_HEAVE", str(REPO_ROOT / "config" / "heave.json")),
+                    log=lambda m: print(m, flush=True))
 if RUN_MODE == "bounce":
     bouncer = Bouncer(os.getenv("BALLBOT_BOUNCE", str(REPO_ROOT / "config" / "bounce.json")))
     # arrive at the waiting height from below, like the calibration did at its own (see autocal.run)
@@ -495,6 +503,10 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
         speed = math.hypot(*vel_mm) if vel_mm is not None else None
         h = kicker.height(now, err_mm, speed)
+    if heaver is not None:                         # act test: level plate, height from config/heave.json
+        ux = uy = 0.0
+        h = heaver.height(now)
+        PID.sum_err_x = PID.sum_err_y = 0.0
     level_from_ball(now, valid, math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None,
                     math.hypot(*vel_mm) if vel_mm is not None else None, ux, uy)
     cmd_hist.append((now, ux, uy))                 # the commanded lean of the plate, for the predictor
@@ -502,7 +514,8 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         cmd_hist.pop(0)
     lx, ly = level_at(h)                           # ... plus what it takes to be level at this height
     vx_, vy_ = level_servo(valid)                  # ... and what the camera says is still missing
-    ux, uy = ux + lx + vx_ + ball_level[0], uy + ly + vy_ + ball_level[1]
+    if heaver is None or heaver.cfg["level"]:
+        ux, uy = ux + lx + vx_ + ball_level[0], uy + ly + vy_ + ball_level[1]
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
     if s > s_max:
@@ -520,7 +533,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
     robot.Goto_N_time_spherical(theta, phi, h)
     tele_record(now, t_frame, h, theta, phi)
-    if bouncer is None and kicker.state == "BASE":
+    if bouncer is None and heaver is None and kicker.state == "BASE":
         kicker.learn(level_deviation(theta, phi, h), now)
 
     if dbg.master and dbg.pid:
@@ -678,6 +691,9 @@ def tele_record(now, t_frame, h, theta, phi):
     tele_state["theta"], tele_state["phi"], tele_state["h"] = theta, phi, h
     if robot.last_servo:
         tele_servo.append((now,) + tuple(robot.last_servo))
+    if heaver is not None and ring is not None and heaver.at_ref(now):   # the ring radius that means "0 mm"
+        r0 = tele_state["r0"]
+        tele_state["r0"], tele_state["h0"] = (ring if r0 is None else 0.9 * r0 + 0.1 * ring), HEAVE_H0
     if bouncer is None:
         return
     if bouncer.ramp_targets:
@@ -745,6 +761,10 @@ def live_snapshot(item, fps):
             "theta": tele_state["theta"], "phi": tele_state["phi"], "r0": tele_state["r0"], "h0": tele_state["h0"],
             "last_servo": robot.last_servo, "bounce": None}
     snap["task"] = task_status(valid)
+    snap["heave"] = None
+    if heaver is not None:
+        snap["heave"] = {**heaver.cfg, "h": tele_state["h"],
+                         "limits": [(robot.cal[n]["min"], robot.cal[n]["max"]) for n in ("s1", "s2", "s3")]}
     if bouncer is not None:
         snap["bounce"] = {"state": bouncer.state, "e": bouncer.cfg["e"], "drive": bouncer.cfg["drive"],
                           "lead": bouncer.cfg["push_lead_s"], "dead": bouncer.cfg["push_dead_s"],
@@ -760,6 +780,11 @@ def task_status(valid):
         words = {"WAIT": "waiting: hold the ball over the plate", "READY": "ready: release the ball",
                  "FLIGHT": "bouncing", "END": "attempt over"}
         return ("BOUNCE", words.get(bouncer.state, bouncer.state), "go" if bouncer.state == "FLIGHT" else "wait")
+    if heaver is not None:
+        c = heaver.cfg
+        what = (f"holding {c['h_cm']:.2f} cm" if c["wave"] == "hold" else
+                f"{c['wave']} {c['lo_cm']:.2f} - {c['hi_cm']:.2f} cm, one round trip per {c['period_s']:g} s")
+        return ("ACT TEST", what + ("" if c["level"] else " (no levelling)"), "go")
     st = traj.state
     if RUN_MODE == "circle" or st != "center":
         if st == "settle":

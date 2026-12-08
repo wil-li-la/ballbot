@@ -5,6 +5,7 @@
 #   scripts/demo.sh balance   hold the ball at the centre
 #   scripts/demo.sh circle    balance, then 3, 2, 1 and 10 laps on the 5 cm circle (config/trajectory.json)
 #   scripts/demo.sh bounce    hold the ball above the plate, release at "OK - release" (config/bounce.json);
+#   scripts/demo.sh heave     act test: the empty plate goes up and down as config/heave.json says
 #   scripts/demo.sh stop      stop the running demo
 #
 # Start with the plate empty (startup calibration tilts it), put the ball on after "[AUTOCAL] applied".
@@ -24,15 +25,15 @@ stop_running() {
 }
 
 case "$mode" in
-  balance|circle|bounce) ;;
+  balance|circle|bounce|heave) ;;
   stop) stop_running; echo "[demo] stopped"; exit 0 ;;
-  *) echo "usage: $0 balance|circle|bounce|stop" >&2; exit 2 ;;
+  *) echo "usage: $0 balance|circle|bounce|heave|stop" >&2; exit 2 ;;
 esac
 
 stop_running
 pkill -f "tools[./]dashboar[d]" 2>/dev/null || true
 # BALLBOT_DEBUG=1 prints three lines per frame; bounce needs every frame, so it runs without them
-debug=1; [ "$mode" = bounce ] && debug=0
+debug=1; { [ "$mode" = bounce ] || [ "$mode" = heave ]; } && debug=0
 BALLBOT_MODE="$mode" BALLBOT_TRACE=/tmp/trace.csv BALLBOT_HW=1 BALLBOT_DEBUG=$debug BALLBOT_STREAM_PORT=8000 \
   PYTHONPATH=src setsid -f .venv/bin/python -u -m ballbot.runtime.main > /tmp/run.log 2>&1 < /dev/null
 echo "[demo] $mode started; log /tmp/run.log, stream http://$(hostname -I 2>/dev/null | awk '{print $1}'):8000/"

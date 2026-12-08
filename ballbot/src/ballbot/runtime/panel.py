@@ -9,6 +9,10 @@ import cv2
 import numpy as np
 
 RING_PX_PER_MM = 0.91          # measured 2026-12-07: 93.5 -> 81.6 px for 8.3 -> 9.6 cm
+# The same two points as a distance: ring radius ~ 1 / (camera to ring), so the ring is ~88.6 mm from the
+# camera at 8.26 cm and a rise of dz reads r0 / r = 1 + dz / 88.6. Used over the full travel (act test),
+# where the straight-line px/mm above is ~15 % off at the ends. Rests on the commanded 13 mm being real.
+RING_Z0_MM = 88.6
 G_MM = 9810.0
 SERVO_RANGE_DEG = 180.0        # as controller.py
 LEG_COLS = ((80, 80, 255), (80, 220, 80), (255, 170, 60))     # s1 red, s2 green, s3 blue (BGR)
@@ -33,7 +37,8 @@ def _video(s):
     win = s["win"]
     if win:                                              # grey: where the detector searched
         cv2.rectangle(big, (win[0] * S, win[1] * S), (win[2] * S - 1, win[3] * S - 1), (140, 140, 140), 1)
-    cv2.drawMarker(big, (s["center"][0] * S, s["center"][1] * S), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 12, 1)
+    cv2.drawMarker(big, (int(round(s["center"][0] * S)), int(round(s["center"][1] * S))),   # a float since level_ref
+                   (255, 255, 0), cv2.MARKER_TILTED_CROSS, 12, 1)
     if valid:
         cv2.circle(big, (int(x * S), int(y * S)), max(1, int(r * S)), (0, 255, 0), 2)
         cv2.drawMarker(big, (int(x * S), int(y * S)), (0, 255, 0), cv2.MARKER_CROSS, 10, 1)
@@ -52,9 +57,9 @@ def _video(s):
 def _act(s, w, marks):
     """Servo commands and pulses; in bounce mode also the plate's commanded and real height, the three
     legs (sent so far, and beyond 'now' what the plan will send), and the push table."""
-    b = s["bounce"]
+    b, hv = s["bounce"], s.get("heave")
     now, span, ahead = s["now"], s["span"], s["ahead"]
-    H = 486 if b else 38
+    H = 486 if b else (372 if hv else 38)
     img = np.full((H, w, 3), BG, np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
     put = lambda txt, x, y, col=(230, 230, 230), sc=0.4: cv2.putText(img, txt, (x, y), font, sc, col, 1, cv2.LINE_AA)
@@ -63,19 +68,23 @@ def _act(s, w, marks):
     for k in range(3):                                   # per leg: angle sent and the pulse that carries it
         if sv:
             put("s%d %5.1f deg  %4.0f us" % (k + 1, sv[k], pulse_us(sv[k])), 6 + k * 176, 30, LEG_COLS[k])
-    if not b:
+    if not (b or hv):
         return img
     tele = s["tele"]                                     # t_cmd, t_sensor, h cm, ring px, z
     r0, h0 = s["r0"], s["h0"]
-    plan = b["plan"]
+    plan = b["plan"] if b else np.zeros((0, 5))
     cmd = np.column_stack([tele[:, 0], (tele[:, 2] - h0) * 10.0]) if (h0 and len(tele)) else np.zeros((0, 2))
     ok = ~np.isnan(tele[:, 3]) if len(tele) else np.zeros(0, bool)
-    real = np.column_stack([tele[ok, 1], (r0 - tele[ok, 3]) / RING_PX_PER_MM]) if (r0 and ok.any()) else np.zeros((0, 2))
+    rise = (lambda r: RING_Z0_MM * (r0 / r - 1.0)) if hv else (lambda r: (r0 - r) / RING_PX_PER_MM)
+    real = np.column_stack([tele[ok, 1], rise(tele[ok, 3])]) if (r0 and ok.any()) else np.zeros((0, 2))
     line = "plate cmd %+5.1f mm" % cmd[-1, 1] if len(cmd) else "plate cmd -"
     line += "   real %+5.1f mm" % real[-1, 1] if len(real) else "   real - (ring not seen)"
-    nxt = b["t_next"]
-    line += "   T %.0f ms" % (1000 * b["T_pred"]) if b["T_pred"] else ""
-    line += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
+    if b:
+        nxt = b["t_next"]
+        line += "   T %.0f ms" % (1000 * b["T_pred"]) if b["T_pred"] else ""
+        line += "   next impact in %+.0f ms" % (1000 * (nxt - now)) if nxt else ""
+    elif h0:
+        line += "   (0 mm = %.2f cm" % h0 + (", ring %.1f px)" % r0 if r0 else ")")
     put(line, 6, 46)
     x_of = lambda t: np.round((np.asarray(t) - (now - span)) / (span + ahead) * (w - 1)).astype(int)
 
@@ -106,7 +115,8 @@ def _act(s, w, marks):
         put("%g" % hi, w - 30, y0 + 12, (120, 120, 120), 0.34)
         put("%g" % lo, w - 30, y1 - 3, (120, 120, 120), 0.34)
 
-    chart(54, 166, -14.0, 14.0, "plate mm: yellow = commanded (dots = planned), cyan = real (from the ring)",
+    lim = 20.0 if hv else 14.0
+    chart(54, 166, -lim, lim, "plate mm: yellow = commanded (dots = planned), cyan = real (from the ring)",
           [(cmd, (0, 255, 255)), (real, (255, 255, 0))],
           dotted=[(np.column_stack([plan[:, 0], (plan[:, 1] - h0) * 10.0]), (0, 255, 255))] if (h0 and len(plan)) else (),
           zero=0.0)
@@ -120,6 +130,22 @@ def _act(s, w, marks):
           [(sent[:, [0, k + 1]], LEG_COLS[k]) for k in range(3)] if len(sent) else (),
           dotted=[(plan[:, [0, k + 2]], LEG_COLS[k]) for k in range(3)] if len(plan) else ())
 
+    if not b:
+        # act test: which legs sit on their calibration clamp, and how far the plate really went in this window
+        y = 334
+        for k in range(3):
+            if sv:
+                lo_k, hi_k = hv["limits"][k]
+                at = "AT MIN" if sv[k] <= lo_k + 0.01 else ("AT MAX" if sv[k] >= hi_k - 0.01 else "")
+                put("s%d %.1f (%.1f..%.1f) %s" % (k + 1, sv[k], lo_k, hi_k, at), 6 + k * 176, y,
+                    (60, 60, 255) if at else (150, 150, 150), 0.36)
+        c_in, r_in = cmd[cmd[:, 0] > now - span], real[real[:, 0] > now - span]
+        if len(c_in) and len(r_in):
+            put("last %.0f s: commanded %+.1f .. %+.1f mm (%.1f)   real %+.1f .. %+.1f mm (%.1f)" % (
+                span, c_in[:, 1].min(), c_in[:, 1].max(), np.ptp(c_in[:, 1]),
+                r_in[:, 1].min(), r_in[:, 1].max(), np.ptp(r_in[:, 1])), 6, y + 18)
+        put("real = from the ring's size in the picture; check the ends with a ruler", 6, H - 6, (120, 120, 120), 0.34)
+        return img
     # push table: was every contact from the second on pushed, and was the push on time
     e, lead, dead = b["e"], b["lead"], b["dead"]
     y = 334
@@ -168,7 +194,7 @@ def render(s, mon):
     w = video.shape[1]
     left = np.vstack([video, mon.panel(w, s["now"], s["span"], s["ahead"], marks)])
     act = _act(s, w, marks)
-    if not b:
+    if not (b or s.get("heave")):
         return np.vstack([left, act])
     right = np.full((left.shape[0], w, 3), BG, np.uint8)     # bounce: act / plan as a second column
     right[:min(act.shape[0], left.shape[0])] = act[:left.shape[0]]

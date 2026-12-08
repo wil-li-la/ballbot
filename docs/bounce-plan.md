@@ -24,6 +24,22 @@ Open, in order:
 4. Balance and circle have not been re-run since the servo-range fix, the levelling changes and the
    camera-paced loop.
 
+### Act test, first run (2026-12-08 afternoon, bench supply, empty plate)
+
+`scripts/demo.sh heave` = the runtime with no ball control; `config/heave.json` (hot reload) moves the
+level plate (hold / triangle / sine / square) and the dashboard shows commanded against real height
+(ring radius, perspective scale `RING_Z0_MM`; not yet checked with a ruler).
+
+- Slow sweep 6.5 -> 10.0 -> 6.5 cm (35 mm commanded, 24 s a round trip, no levelling tilt): the plate
+  really covered about -8.8 .. +13.9 mm around 8.26 cm, i.e. ~23 mm.
+- The same command gives two heights ~10 mm apart: rising, the plate is 3-5 mm under the command;
+  descending, 6-7 mm over it; at each turn it stands still until the command has come back that far.
+- Steps 7.4 <-> 9.2 cm (18 mm commanded) held 4 s: the plate goes +6.4 <-> -2.4 mm, 8.8 mm, the same
+  to 0.1 mm every time and with no creep while held.
+- All three legs do it alike (ring centre within ~3 px), so it is not one bad leg. Cause not known:
+  to be told apart at the rig (servo not turning = supply / servo dead zone; servo turning and the plate
+  not following = linkage).
+
 ## State at the earlier pause (2026-12-08 ~01:15, before the sense and plan rework)
 
 Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run
