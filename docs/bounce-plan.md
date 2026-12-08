@@ -40,6 +40,23 @@ level plate (hold / triangle / sine / square) and the dashboard shows commanded 
   to be told apart at the rig (servo not turning = supply / servo dead zone; servo turning and the plate
   not following = linkage).
 
+### Act fix in software (2026-12-08, later the same afternoon; supply ruled out by the user: 10 A, never in CC)
+
+- The lost motion is real (raw frames compared, not a tracker effect) and is not one gap: after a reversal
+  the plate picks the motion up gradually over 4-20 deg of servo travel, so a small reversal loses less
+  than a large one. Fitted as a sum of plays (`calibration.json` `lost_motion`, rms 1.0 mm) and inverted
+  per leg in `controller._invert` (`lash_mode = "model"`; heave mode only so far, balance / circle /
+  bounce still use the fixed take-up they were tuned with).
+- Same wanted angles, all legs together, with / without the inverse: rising and falling branch apart by
+  <= 1.5 mm / 4-9 mm; travel 35.6 / 28.8 mm (40-97 deg), 7.1 / 2.1 mm (58-66 deg). Steps 7.4 <-> 9.2 cm:
+  19.6 / 13.8 mm real, first motion 60-70 ms after the command, ~100-130 mm/s over 70 ms.
+- Servo clamps opened to 0-100 deg (the 6.67-66.67 was the upstream default, never measured here).
+  `heave.json` `unit: "deg"` drives the legs past the heights the kinematics solve (40-97 deg done).
+- Ring tracker: uses rays that partly leave the frame and restarts after losing the ring (it lost the ring
+  for good below about -12 mm).
+- `heave.json` `balance: true`: the same heave with a ball balanced; the tilt held at each height is the
+  per-height level correction. NOT yet run with a ball. All mm here are ring-scale, not ruler-checked.
+
 ## State at the earlier pause (2026-12-08 ~01:15, before the sense and plan rework)
 
 Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run

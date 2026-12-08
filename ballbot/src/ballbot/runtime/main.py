@@ -504,9 +504,10 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         speed = math.hypot(*vel_mm) if vel_mm is not None else None
         h = kicker.height(now, err_mm, speed)
     if heaver is not None:                         # act test: level plate, height from config/heave.json
-        ux = uy = 0.0
-        h = heaver.height(now)
-        PID.sum_err_x = PID.sum_err_y = 0.0
+        h = heaver.height(now, valid)
+        if not heaver.cfg["balance"]:
+            ux = uy = 0.0
+            PID.sum_err_x = PID.sum_err_y = 0.0
     level_from_ball(now, valid, math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None,
                     math.hypot(*vel_mm) if vel_mm is not None else None, ux, uy)
     cmd_hist.append((now, ux, uy))                 # the commanded lean of the plate, for the predictor
@@ -531,7 +532,12 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                          f"{(getattr(cam, 'last_radius', None) or 0) if valid else 0:.2f},{t_frame:.4f}\n")
     stream_state.update(valid=valid, theta=theta, phi=phi)
     robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
-    robot.Goto_N_time_spherical(theta, phi, h)
+    if heaver is not None:
+        robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
+    if heaver is not None and heaver.angle is not None:
+        robot.set_motor_angles(heaver.angle, heaver.angle, heaver.angle)   # act test, unit "deg": no kinematics
+    else:
+        robot.Goto_N_time_spherical(theta, phi, h)
     tele_record(now, t_frame, h, theta, phi)
     if bouncer is None and heaver is None and kicker.state == "BASE":
         kicker.learn(level_deviation(theta, phi, h), now)
@@ -784,7 +790,9 @@ def task_status(valid):
         c = heaver.cfg
         what = (f"holding {c['h_cm']:.2f} cm" if c["wave"] == "hold" else
                 f"{c['wave']} {c['lo_cm']:.2f} - {c['hi_cm']:.2f} cm, one round trip per {c['period_s']:g} s")
-        return ("ACT TEST", what + ("" if c["level"] else " (no levelling)"), "go")
+        if heaver.waiting:
+            return ("ACT TEST", "put the ball on the plate: " + what + " runs while it is balanced", "wait")
+        return ("ACT TEST", what + (" with the ball balanced" if c["balance"] else "") + ("" if c["level"] else " (no levelling)"), "go")
     st = traj.state
     if RUN_MODE == "circle" or st != "center":
         if st == "settle":

@@ -133,6 +133,11 @@ class RobotController:
         # Extra per-servo model-angle offsets (deg) on top of calibration.json, e.g. levelling at another height
         self.extra_offsets = (0.0, 0.0, 0.0)
         self._lash = {}                      # per servo: see _take_up
+        # How a leg's lost motion is taken out of the command: "take_up" = half the leg's "backlash" added
+        # in the direction of motion (_take_up; what balance and circle were tuned with), "model" = the
+        # inverse of the measured hysteresis (_invert; calibration.json "lost_motion"), None = raw angles
+        self.lash_mode = "take_up"
+        self._plays = {}                     # per servo: see _invert
         self.last_servo = None
 
         # Debug / bookkeeping
@@ -221,7 +226,9 @@ class RobotController:
         if not self.hw_enabled:
             return
 
-        a1, a2, a3 = (self._take_up(n, a) for n, a in (("s1", a1), ("s2", a2), ("s3", a3)))
+        fix = {"take_up": self._take_up, "model": self._invert}.get(self.lash_mode)
+        if fix is not None:
+            a1, a2, a3 = (fix(n, a) for n, a in (("s1", a1), ("s2", a2), ("s3", a3)))
         c1 = apply_cal(a1, self.cal["s1"])
         c2 = apply_cal(a2, self.cal["s2"])
         c3 = apply_cal(a3, self.cal["s3"])
@@ -254,6 +261,45 @@ class RobotController:
         elif a < st[0] - (BACKLASH_EPS if st[1] > 0 else 0.0):
             st[0], st[1] = a, -1.0
         return a + st[1] * w / 2.0
+
+    def _invert(self, name, a):
+        """The command that makes the leg act as if it had turned to a, by the measured hysteresis.
+
+        Measured 2026-12-08 (act test, all legs swept together, plate height from the ring): after a
+        reversal the plate does not follow at once and not all at once either; it picks the motion up
+        gradually over the next ~4-20 deg, so the loop between the rising and the falling branch is
+        lens-shaped and a small reversal loses less than a large one. That is a sum of plays ("lost_motion":
+        half-widths r deg and weights w): each play's output z follows the command only once the command
+        is r away from it, and the leg's effective angle is the weighted mean of the z. This returns the
+        nearest command whose effective angle is a, and commits the plays to it. A request closer than
+        BACKLASH_EPS to the present effective angle changes nothing, so noise does not swing the command
+        through the dead zone."""
+        m = self.cal.get("lost_motion")
+        if not m:
+            return self._take_up(name, a)
+        r, w = m["r"], m["w"]
+        tot = sum(w)
+        st = self._plays.get(name)
+        if st is None:
+            st = self._plays[name] = {"z": [a] * len(r), "cmd": a}
+
+        def eff(c):
+            return sum(wi * min(max(zi, c - ri), c + ri) for wi, ri, zi in zip(w, r, st["z"])) / tot
+
+        now = eff(st["cmd"])
+        if abs(a - now) >= BACKLASH_EPS:
+            span = 2.0 * max(r) + abs(a - now) + 1.0
+            lo, hi = (st["cmd"], st["cmd"] + span) if a > now else (st["cmd"] - span, st["cmd"])
+            for _ in range(24):                      # eff rises with the command: bisect
+                mid = 0.5 * (lo + hi)
+                if eff(mid) < a:
+                    lo = mid
+                else:
+                    hi = mid
+            c = hi if a > now else lo                # the end that has reached a
+            st["z"] = [min(max(zi, c - ri), c + ri) for ri, zi in zip(r, st["z"])]
+            st["cmd"] = c
+        return st["cmd"]
 
     def _force_servo_angles(self, s1, s2, s3):
         """Input is SERVO space angles."""

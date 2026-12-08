@@ -4,8 +4,8 @@
     "gain": 1.0,
     "offset": -7.167,
     "zero": 61.92366197822022,
-    "min": 6.667,
-    "max": 66.667,
+    "min": 0.0,
+    "max": 100.0,
     "backlash": 3.0
   },
   "s2": {
@@ -13,8 +13,8 @@
     "gain": 1.0,
     "offset": 6.827,
     "zero": 61.92366197822024,
-    "min": 6.667,
-    "max": 66.667,
+    "min": 0.0,
+    "max": 100.0,
     "backlash": 4.0
   },
   "s3": {
@@ -22,9 +22,25 @@
     "gain": 1.0,
     "offset": -0.58,
     "zero": 61.92366197822022,
-    "min": 6.667,
-    "max": 66.667,
+    "min": 0.0,
+    "max": 100.0,
     "backlash": 2.0
   },
-  "backlash_measured": "2026-12-08 tools/legsweep.py: worst ring spread at one servo angle 2.2 / 7.7 / 3.5 px (s1/s2/s3) without take-up, 1.8 / 2.2 / 1.4 px with 3 / 4 / 2 deg. s2 = 5 deg over-compensated at +-3 deg, 7 deg clearly."
+  "backlash_measured": "2026-12-08 tools/legsweep.py: worst ring spread at one servo angle 2.2 / 7.7 / 3.5 px (s1/s2/s3) without take-up, 1.8 / 2.2 / 1.4 px with 3 / 4 / 2 deg. s2 = 5 deg over-compensated at +-3 deg, 7 deg clearly.",
+  "lost_motion": {
+    "r": [
+      2.0,
+      3.0,
+      4.0,
+      10.0
+    ],
+    "w": [
+      0.199,
+      0.181,
+      0.102,
+      0.197
+    ],
+    "measured": "2026-12-08 act test: all legs swept together 40-97 deg at ~3 deg/s in loops of 4 to 57 deg, plate height from the ring; fit rms 1.0 mm (raw loop: branches up to 9.5 mm apart)"
+  },
+  "clamps_note": "min / max are the servo's own ends (0 = 500 us) and a generous lower end, not a travel limit: the 6.67-66.67 here before was the upstream default rescaled, never measured on this build"
 }

@@ -98,7 +98,7 @@ def run(cam, robot, latency, log=print):
     out.update(rest_center_px=[round(cx, 2), round(cy, 2)], ring_radius_px=round(r, 2),
                rest_jitter_px=round(float(np.hypot(*rest[:, :2].std(axis=0))), 2))
     cam.center = cam.roi_center = (int(round(cx)), int(round(cy)))
-    cam.plate.r0 = r
+    cam.plate.r0, cam.plate.c0 = r, (cx, cy)
     out["applied"].append("setpoint")
     scale = cam.plate_radius_mm / r
     out["mm_per_px"] = round(float(scale), 4)

@@ -7,12 +7,19 @@ image, its radius gives the frame's scale on the plate.
 
 Method, per frame: cast rays from the last centre, take on each ray the strongest bright-to-dark step
 (clear plate -> dark ring) between 0.75 and 1.25 radius, fit a circle (Kasa least squares), drop the
-worst rays (ball, clamps, glare) and fit again. Rays that leave the frame are skipped: the ring is taller
-than the 150 px frame, so mostly its left and right arcs are seen.
+worst rays (ball, clamps, glare) and fit again. The ring is taller than the 150 px frame, so mostly its
+left and right arcs are seen. A ray is used as far as it stays inside the frame (at least MIN_INSIDE of its
+samples): with the plate low the ring fills the frame's width, and skipping every ray that left the frame
+lost the ring below about -12 mm and never found it again (2026-12-08, act test). After LOST_FRAMES
+frames without a fit the search starts again from the calibration's ring.
 """
 import math
 
 import numpy as np
+
+
+MIN_INSIDE = 0.6      # share of a ray's samples that must be inside the frame
+LOST_FRAMES = 15
 
 
 def _fit_circle(x, y):
@@ -37,6 +44,15 @@ class PlateTracker:
         self.valid = False
         self.n_used = 0
         self.points = None                # (x, y) edge points used by the last fit, for the overlay
+        self.c0 = (self.cx, self.cy)      # where the search restarts after the ring was lost
+        self._lost = 0
+
+    def _miss(self):
+        self.valid = False
+        self._lost += 1
+        if self._lost == LOST_FRAMES:
+            (self.cx, self.cy), self.r = self.c0, self.r0
+        return self.valid
 
     def update(self, gray):
         h, w = gray.shape
@@ -48,18 +64,19 @@ class PlateTracker:
         prof = np.full(xs.shape, np.nan)
         prof[inside] = gray[yi[inside], xi[inside]]
         step = prof[:, :-2] - prof[:, 2:]                                         # >0: bright then dark outward
-        ok_rows = ~np.isnan(step).any(axis=1)
+        seen = ~np.isnan(step)
+        ok_rows = seen.mean(axis=1) >= MIN_INSIDE
         if ok_rows.sum() < self.min_rays:
-            self.valid = False
-            return self.valid
-        step = step[ok_rows]
+            return self._miss()
+        step, seen = np.where(seen, step, -np.inf)[ok_rows], seen[ok_rows]
         k = np.argmax(step, axis=1)
-        strong = step[np.arange(len(k)), k] >= self.min_step
+        last = seen.sum(axis=1) - 1                                               # samples run outward: inside first
+        # an edge at the ray's last sample inside the frame is the frame's border, not the ring
+        strong = (step[np.arange(len(k)), k] >= self.min_step) & ((k < last) | (last == seen.shape[1] - 1))
         rows = np.nonzero(ok_rows)[0][strong]
         k = k[strong]
         if len(rows) < self.min_rays:
-            self.valid = False
-            return self.valid
+            return self._miss()
         # Sub-sample edge position: the samples along a ray are ~1.2 px apart, and taking the edge at a
         # sample made the fitted radius jump in ~1 px steps (and settle into a two-value cycle, since the
         # samples are placed from the last fit). A parabola through the step's peak and its neighbours
@@ -69,7 +86,7 @@ class PlateTracker:
         i = np.arange(len(k))
         s0, sm, sp = st[i, k], st[i, np.clip(k - 1, 0, n - 1)], st[i, np.clip(k + 1, 0, n - 1)]
         den = sm - 2 * s0 + sp
-        frac = np.where((k > 0) & (k < n - 1) & (den < -1e-9), 0.5 * (sm - sp) / np.where(den == 0, 1, den), 0.0)
+        frac = np.where((k > 0) & (k < n - 1) & np.isfinite(den) & (den < -1e-9), 0.5 * (sm - sp) / np.where(den == 0, 1, den), 0.0)
         frac = np.clip(frac, -0.5, 0.5)
         rad = self.r * (self._s[k + 1] + frac * (self._s[1] - self._s[0]))
         px, py = self.cx + self._dir[rows, 0] * rad, self.cy + self._dir[rows, 1] * rad
@@ -85,8 +102,8 @@ class PlateTracker:
         # ring is 0.87-1.12 of it, and r0 itself comes out 5 % different from run to run. (With +-15 % the
         # ring at 7.0 cm was rejected for good after a calibration that had read r0 small.)
         if not (0.75 * self.r0 <= r <= 1.3 * self.r0) or math.hypot(cx - self.cx, cy - self.cy) > 0.25 * self.r0:
-            self.valid = False                                                    # a jump this big is a bad fit
-            return self.valid
+            return self._miss()                                                   # a jump this big is a bad fit
         self.cx, self.cy, self.r = cx, cy, r
+        self._lost = 0
         self.n_used, self.points, self.valid = len(px), (px, py), True
         return self.valid
