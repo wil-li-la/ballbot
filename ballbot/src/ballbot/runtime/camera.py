@@ -187,7 +187,10 @@ class Camera:
         #   - its size is known: a ball resting on the plate has a fixed image radius relative to the
         #     plate's ring (config/camera.json ball_radius_per_ring_radius), whatever the plate's height.
         self.ball_ring_ratio = geo.get("ball_radius_per_ring_radius")
-        self.ball_r_window = (0.8, 1.25)  # accepted radius / expected radius, ball on the plate
+        # accepted radius / expected radius, ball on the plate. The real ball measured 0.90-1.03 of it in two
+        # rooms and at two plate heights; arcs of a hand over the plate came out at 0.76-0.84 and, at
+        # (0.8, 1.25), started tracks that kept the search window away from the ball.
+        self.ball_r_window = (0.88, 1.14)
         self.on_plate_only = True         # bounce mode: False (the ball is held, dropped and flies)
         self.background = None            # empty-plate view: blurred grey, float32
         self.bg_unknown = None            # where that view was not empty when taken (a ball was there)
@@ -288,6 +291,7 @@ class Camera:
         plate = self._plate_mask(g.shape)
         gain = float(np.median(self.background[plate])) / max(float(np.median(g[plate])), 1.0)
         self._fg = (np.abs(g * gain - self.background) > self.bg_thr) | self.bg_unknown
+        self._fg_sum = cv2.integral(self._fg.view(np.uint8))      # box sums in O(1) for _new_here
         self.bg_changed_share = float(self._fg[plate].mean())
         # A ball covers ~6 % of the plate. When most of it differs for seconds, the view itself changed
         # (the robot was moved, the room's light changed): the empty-plate view no longer rules anything out.
@@ -297,18 +301,21 @@ class Camera:
                   "taken at start (robot moved? light changed?): restart with the plate empty", flush=True)
 
     def _new_here(self, cx, cy, r):
-        """True when a circle covers something that was not in the empty-plate view (or no view is kept)."""
+        """True when a circle covers something that was not in the empty-plate view (or no view is kept).
+        Measured on the square inscribed in the inner 80 % of the disc, from the integral image: every
+        Hough candidate is asked, so it must cost nothing (a per-candidate mask took the frame from
+        35 to 105 ms on the Pi)."""
         if self._fg is None:
             return True
         h, w = self._fg.shape
-        ri = 0.8 * r
-        x0, y0 = max(0, int(cx - ri)), max(0, int(cy - ri))
-        x1, y1 = min(w, int(cx + ri) + 1), min(h, int(cy + ri) + 1)
+        a = 0.8 * r / math.sqrt(2.0)
+        x0, y0 = max(0, int(round(cx - a))), max(0, int(round(cy - a)))
+        x1, y1 = min(w, int(round(cx + a)) + 1), min(h, int(round(cy + a)) + 1)
         if x1 - x0 < 2 or y1 - y0 < 2:
             return False
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        inside = (xx - cx) ** 2 + (yy - cy) ** 2 < ri * ri
-        return bool(inside.any()) and float(self._fg[y0:y1, x0:x1][inside].mean()) >= self.bg_min_changed
+        ii = self._fg_sum
+        changed = int(ii[y1, x1]) - int(ii[y0, x1]) - int(ii[y1, x0]) + int(ii[y0, x0])
+        return changed >= self.bg_min_changed * (x1 - x0) * (y1 - y0)
 
     def ball_r_expected(self):
         """Image radius (px) of the ball resting on the plate, from the ring's radius now; None if not configured."""
