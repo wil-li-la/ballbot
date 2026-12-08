@@ -5,7 +5,8 @@
     "offset": -7.167,
     "zero": 61.92366197822022,
     "min": 6.667,
-    "max": 66.667
+    "max": 66.667,
+    "backlash": 3.0
   },
   "s2": {
     "neutral": 36.0,
@@ -13,7 +14,8 @@
     "offset": 6.827,
     "zero": 61.92366197822024,
     "min": 6.667,
-    "max": 66.667
+    "max": 66.667,
+    "backlash": 4.0
   },
   "s3": {
     "neutral": 36.0,
@@ -21,6 +23,8 @@
     "offset": -0.58,
     "zero": 61.92366197822022,
     "min": 6.667,
-    "max": 66.667
-  }
+    "max": 66.667,
+    "backlash": 2.0
+  },
+  "backlash_measured": "2026-12-08 tools/legsweep.py: worst ring spread at one servo angle 2.2 / 7.7 / 3.5 px (s1/s2/s3) without take-up, 1.8 / 2.2 / 1.4 px with 3 / 4 / 2 deg. s2 = 5 deg over-compensated at +-3 deg, 7 deg clearly."
 }
