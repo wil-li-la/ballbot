@@ -177,6 +177,25 @@ class Camera:
         self.hit_window, self.min_hits = 10, 6
         self._hits = deque(maxlen=self.hit_window)
         self._established = False
+        # What tells the ball from everything else that is round. The camera looks up through the clear
+        # plate, so the frame holds the ceiling too, and a round thing up there (a vent, a lamp, a printed
+        # circle) has as clean an outline as the ball (2026-12-08, room 547: a ceiling vent was reported as
+        # the ball in every frame, arc support 0.99). Two facts about the ball the ceiling does not share:
+        #   - it was not there when the plate was empty: set_background() keeps that view (the camera is
+        #     fixed to the base, so the ceiling does not move in the frame), and a circle must cover
+        #     pixels that differ from it;
+        #   - its size is known: a ball resting on the plate has a fixed image radius relative to the
+        #     plate's ring (config/camera.json ball_radius_per_ring_radius), whatever the plate's height.
+        self.ball_ring_ratio = geo.get("ball_radius_per_ring_radius")
+        self.ball_r_window = (0.8, 1.25)  # accepted radius / expected radius, ball on the plate
+        self.on_plate_only = True         # bounce mode: False (the ball is held, dropped and flies)
+        self.background = None            # empty-plate view: blurred grey, float32
+        self.bg_unknown = None            # where that view was not empty when taken (a ball was there)
+        self.bg_thr = 0.0                 # grey levels a pixel must differ by to count as changed
+        self.bg_min_changed = 0.5         # share of a circle's inside that must have changed
+        self.bg_changed_share = 0.0       # share of the plate that differs from the empty view now
+        self._fg = None                   # this frame's changed pixels
+        self._bg_stale_n = 0
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
         self._rng = np.random.default_rng(0)
         self._dbg_edges = None
@@ -235,6 +254,68 @@ class Camera:
         self.picam2.stop()
         self.picam2.close()
         cv2.destroyAllWindows()
+
+    def set_background(self, frames, unknown=()):
+        """Keep the view of the empty plate (frames: BGR frames taken with nothing on it).
+        unknown: circles (x, y, r) where something already lay on the plate; there the view is not known
+        and nothing is ruled out. The changed-pixel threshold comes from the frames' own noise."""
+        g = np.stack([cv2.GaussianBlur(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (5, 5), 1.2) for f in frames]).astype(np.float32)
+        self.background = g.mean(axis=0)
+        noise = float(np.median(g.std(axis=0))) if len(frames) > 1 else 1.0
+        self.bg_thr = max(8.0, 6.0 * noise)
+        self.bg_unknown = np.zeros(self.background.shape, bool)
+        for cx, cy, r in unknown:
+            cv2.circle(self.bg_unknown.view(np.uint8), (int(round(cx)), int(round(cy))), int(math.ceil(1.3 * r)), 1, -1)
+        self._bg_stale_n = 0
+        return noise
+
+    def _plate_mask(self, shape):
+        m = getattr(self, "_plate_mask_cache", None)
+        key = (shape, self.roi_center, round(self.roi_radius, 1))
+        if m is None or m[0] != key:
+            yy, xx = np.mgrid[:shape[0], :shape[1]]
+            inside = (xx - self.roi_center[0]) ** 2 + (yy - self.roi_center[1]) ** 2 < (0.9 * self.roi_radius) ** 2
+            m = self._plate_mask_cache = (key, inside)
+        return m[1]
+
+    def _update_foreground(self, image):
+        """Pixels of this frame that differ from the empty-plate view (self._fg), after matching the
+        frame's brightness to it on the plate (auto exposure moves the whole frame)."""
+        if self.background is None:
+            self._fg = None
+            return
+        g = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 1.2).astype(np.float32)
+        plate = self._plate_mask(g.shape)
+        gain = float(np.median(self.background[plate])) / max(float(np.median(g[plate])), 1.0)
+        self._fg = (np.abs(g * gain - self.background) > self.bg_thr) | self.bg_unknown
+        self.bg_changed_share = float(self._fg[plate].mean())
+        # A ball covers ~6 % of the plate. When most of it differs for seconds, the view itself changed
+        # (the robot was moved, the room's light changed): the empty-plate view no longer rules anything out.
+        self._bg_stale_n = self._bg_stale_n + 1 if self.bg_changed_share > 0.5 else 0
+        if self._bg_stale_n == 150:
+            print(f"[VISION] WARN {100 * self.bg_changed_share:.0f} % of the plate differs from the empty-plate view "
+                  "taken at start (robot moved? light changed?): restart with the plate empty", flush=True)
+
+    def _new_here(self, cx, cy, r):
+        """True when a circle covers something that was not in the empty-plate view (or no view is kept)."""
+        if self._fg is None:
+            return True
+        h, w = self._fg.shape
+        ri = 0.8 * r
+        x0, y0 = max(0, int(cx - ri)), max(0, int(cy - ri))
+        x1, y1 = min(w, int(cx + ri) + 1), min(h, int(cy + ri) + 1)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            return False
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        inside = (xx - cx) ** 2 + (yy - cy) ** 2 < ri * ri
+        return bool(inside.any()) and float(self._fg[y0:y1, x0:x1][inside].mean()) >= self.bg_min_changed
+
+    def ball_r_expected(self):
+        """Image radius (px) of the ball resting on the plate, from the ring's radius now; None if not configured."""
+        if not self.ball_ring_ratio:
+            return None
+        ring = self.plate.r if self.plate is not None and self.plate.valid else self.roi_radius
+        return float(self.ball_ring_ratio) * ring
 
     def set_flight(self, on):
         """Gates for a ball in the air (bounce mode) instead of one rolling on the plate.
@@ -308,7 +389,9 @@ class Camera:
             if x1 - x0 < 2 * self.ball_min_r or y1 - y0 < 2 * self.ball_min_r:
                 x0, y0, x1, y1 = 0, 0, w, h
         self._dbg_window = (x0, y0, x1, y1)
+        self._update_foreground(image)
         scored = self._detect_circles(image[y0:y1, x0:x1], (w, h), (x0, y0))
+        r_plate = self.ball_r_expected() if self.on_plate_only and not flight else None
         self._dbg_candidates = scored
 
         best = None
@@ -320,6 +403,8 @@ class Camera:
             r_pred = r_med = None
         best_cost = None
         for support, cx, cy, r in scored:                      # best support first
+            if r_plate is not None and not (self.ball_r_window[0] * r_plate <= r <= self.ball_r_window[1] * r_plate):
+                continue                                       # not the size of the ball on the plate
             if r_pred is not None:
                 # bounce mode: the radius changes fast but smoothly (height), so compare with the radius
                 # this track's own recent radii predict for now, not with whatever was reported last
@@ -478,7 +563,10 @@ class Camera:
                 c = cv2.HoughCircles(blur, cv2.HOUGH_GRADIENT, dp=1.5, minDist=10, param1=self.canny_hi,
                                      param2=self.hough_param2, minRadius=self.ball_min_r, maxRadius=max_r)
             if c is not None:
-                cands.extend(tuple(map(float, v)) for v in c[0][: self.max_candidates])
+                # the first max_candidates that are not part of the empty-plate view: a ceiling full of
+                # round things must not use up the places the ball needs
+                new = [v for v in (tuple(map(float, v)) for v in c[0]) if self._new_here(v[0] + ox, v[1] + oy, v[2])]
+                cands.extend(new[: self.max_candidates])
 
         scored = []
         for cx, cy, r in cands:
@@ -488,6 +576,8 @@ class Camera:
             fx, fy, fr = fit
             if not (self.ball_min_r <= fr <= self.ball_max_r):
                 continue
+            if not self._new_here(fx + ox, fy + oy, fr):
+                continue                                       # it was there when the plate was empty
             # support is measured on the window, visibility on the whole frame
             support, _ = self._arc_support(near, fx, fy, fr, edges.shape[1], edges.shape[0])
             t = np.linspace(0, 2 * np.pi, 72, endpoint=False)

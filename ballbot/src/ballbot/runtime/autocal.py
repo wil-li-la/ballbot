@@ -68,12 +68,22 @@ def run(cam, robot, latency, log=print):
     end = time.perf_counter() + 0.6
     while time.perf_counter() < end:
         _frame(cam)
-    rest, balls = [], 0
+    rest, balls, frames, seen = [], 0, [], []
+    cam.background = None                      # this is where the empty-plate view is taken
     for _ in range(30):
         _, img = _frame(cam)
         if cam.plate.valid:
             rest.append((cam.plate.cx, cam.plate.cy, cam.plate.r))
-        balls += int(cam.coordinate(img)[2])
+        frames.append(img)
+        if cam.coordinate(img)[2]:
+            balls += 1
+            seen.append((cam.last_xy[0], cam.last_xy[1], cam.last_radius))
+    # The empty-plate view the detector compares every later frame with (camera.py set_background).
+    # If something ball-sized is already reported, its place is left unknown rather than called empty.
+    noise = cam.set_background(frames, unknown=[tuple(np.median(np.array(seen), axis=0))] if balls > 5 else ())
+    out["background"] = {"noise_grey": round(noise, 2), "threshold_grey": round(cam.bg_thr, 1), "unknown": balls > 5}
+    log(f"[AUTOCAL] empty-plate view kept (noise {noise:.1f} grey, a pixel changed = {cam.bg_thr:.0f} grey)"
+        + ("; a ball-sized circle is in it: its place is left unknown" if balls > 5 else ""))
     if len(rest) < 20:
         log(f"[AUTOCAL] ring found in {len(rest)}/30 frames: skipped, config values kept")
         return out

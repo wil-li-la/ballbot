@@ -272,6 +272,7 @@ if RUN_MODE == "bounce":
     robot.Goto_N_time_spherical(0.0, 0.0, max(bouncer._h_idle() - 0.4, 6.6))
     time.sleep(0.5)
     threading.Thread(target=watch_bounce, args=(bouncer,), daemon=True).start()
+    cam.on_plate_only = False                                # the ball is held, dropped and flies: no fixed size
     cam.radius_gate, cam.radius_ref = (0.75, 1.35), "last"   # frame to frame: a 1.7 m/s fall grows r <15 %
     # tuned 2026-12-07 on 10 recorded drops scored against an offline-only colour oracle
     # (scratchpad evalset): flight recall 0.60 -> 0.72, false detections in flight 75 -> 0
