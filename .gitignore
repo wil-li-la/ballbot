@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 ballbot/logs/
 ballbot/src/ballbot/logs/
+ballbot/config/level_ref.json

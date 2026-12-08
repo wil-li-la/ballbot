@@ -347,6 +347,76 @@ def level_at(h):
     return level_rows[-1][1], level_rows[-1][2]
 
 
+# Level from the ball. The camera cannot see what "level" is (only where the ring is in its picture); a ball
+# lying still can: the tilt the controller has to hold to keep it there is how far the plate is off level.
+#   ball_level   that tilt, learned while the ball lies still near the centre (balance, or circle before the
+#                run) and added to every command; frozen during a circle run. The PID's integral did this in
+#                ~50 s and was dragged round by the moving error on a circle.
+#   level_ref    config/level_ref.json: where the ring's centre is in the picture when the ball says the plate
+#                is level. With it an empty plate is levelled at the start (tilt until the ring is there), the
+#                ball's setpoint is that centre, and bounce mode's live levelling holds that centre instead of
+#                wherever the plate came to rest. Valid while the camera and the table stay as they were:
+#                after either moves, balance a ball once and it is measured again.
+LEVEL_REF_PATH = REPO_ROOT / "config" / "level_ref.json"
+BALL_LEVEL_RATE = 0.4          # 1/s: share of the held tilt moved into ball_level per second
+BALL_LEVEL_MAX = 0.12          # sin(tilt), ~7 deg
+ball_level = [0.0, 0.0]
+_bl = {"t": None, "since": None, "ema": [0.0, 0.0], "saved": 0.0}
+if LEVEL_REF_PATH.exists():
+    _ref = json.loads(LEVEL_REF_PATH.read_text())
+    _rc, _gain = _ref["ring_center_px"], float(globals().get("_acal", {}).get("ring_px_per_unit_tilt") or LEVEL_PX_PER_UNIT)
+    _dx, _dy = _rc[0] - LEVEL_REF[0], _rc[1] - LEVEL_REF[1]
+    if math.hypot(_dx, _dy) <= 30.0:
+        ball_level[0], ball_level[1] = _dx / _gain, _dy / _gain     # a tilt towards image u moves the ring by +gain * u
+        _n = math.hypot(*ball_level)
+        if _n > BALL_LEVEL_MAX:
+            ball_level[0], ball_level[1] = ball_level[0] * BALL_LEVEL_MAX / _n, ball_level[1] * BALL_LEVEL_MAX / _n
+        LEVEL_REF = (float(_rc[0]), float(_rc[1]))
+        x_t, y_t = LEVEL_REF
+        print(f"[LEVEL] level ring centre ({_rc[0]:.1f}, {_rc[1]:.1f}) measured with the ball {_ref['measured']}: plate came to "
+              f"rest {math.hypot(_dx, _dy):.1f} px from it, start tilt {math.degrees(math.asin(math.hypot(*ball_level))):.1f} deg, "
+              f"setpoint moved there", flush=True)
+    else:
+        print(f"[LEVEL] WARN level ring centre {_rc} ({_ref['measured']}) is {math.hypot(_dx, _dy):.0f} px from where the plate "
+              f"rests: not used (camera or robot moved?); balance a ball to measure it again", flush=True)
+else:
+    print("[LEVEL] no level reference yet: balance a ball once and it is measured", flush=True)
+
+
+def level_from_ball(now, valid, err_mm, speed, ux, uy):
+    """One step of learning the level from a ball lying still; (ux, uy) = the PID's tilt this frame."""
+    dt = 0.0 if _bl["t"] is None else min(0.05, now - _bl["t"])
+    _bl["t"] = now
+    still = (bouncer is None and traj.state in ("center", "settle") and valid and err_mm is not None
+             and err_mm < 25.0 and speed is not None and speed < 45.0)
+    if not still:
+        _bl["since"] = None
+        return
+    _bl["since"] = _bl["since"] or now
+    k = BALL_LEVEL_RATE * dt
+    ball_level[0] += k * ux
+    ball_level[1] += k * uy
+    n = math.hypot(*ball_level)
+    if n > BALL_LEVEL_MAX:
+        ball_level[0], ball_level[1] = ball_level[0] * BALL_LEVEL_MAX / n, ball_level[1] * BALL_LEVEL_MAX / n
+    a = min(1.0, dt / 1.0)
+    _bl["ema"][0] += a * (ux - _bl["ema"][0])
+    _bl["ema"][1] += a * (uy - _bl["ema"][1])
+    # level found: the ball has lain still 4 s, near the centre, with next to no tilt held by the PID
+    p = cam.plate
+    if (now - _bl["since"] > 4.0 and err_mm < 10.0 and math.hypot(*_bl["ema"]) < 0.008 and now - _bl["saved"] > 30.0
+            and p is not None and p.valid):
+        _bl["saved"] = now
+        ref = {"ring_center_px": [round(p.cx, 2), round(p.cy, 2)], "ring_radius_px": round(p.r, 2),
+               "tilt_held": [round(ball_level[0], 4), round(ball_level[1], 4)],
+               "measured": time.strftime("%Y-%m-%d %H:%M")}
+        tmp = LEVEL_REF_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ref, indent=2) + "\n")
+        tmp.replace(LEVEL_REF_PATH)
+        print(f"[LEVEL] ball lies still at {err_mm:.1f} mm: plate level with the ring centre at ({p.cx:.1f}, {p.cy:.1f}), "
+              f"tilt held {math.degrees(math.asin(math.hypot(*ball_level))):.1f} deg -> {LEVEL_REF_PATH.name}", flush=True)
+
+
 # Tilt commands sent, as (time, ux, uy): sin(tilt) along the commanded downhill direction, image axes.
 cmd_hist = []
 
@@ -425,12 +495,14 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         err_mm = math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None
         speed = math.hypot(*vel_mm) if vel_mm is not None else None
         h = kicker.height(now, err_mm, speed)
+    level_from_ball(now, valid, math.hypot(raw_x - x_t, raw_y - y_t) * k if valid else None,
+                    math.hypot(*vel_mm) if vel_mm is not None else None, ux, uy)
     cmd_hist.append((now, ux, uy))                 # the commanded lean of the plate, for the predictor
     while len(cmd_hist) > 2 and cmd_hist[1][0] < now - latency["s"] - 0.05:
         cmd_hist.pop(0)
     lx, ly = level_at(h)                           # ... plus what it takes to be level at this height
     vx_, vy_ = level_servo(valid)                  # ... and what the camera says is still missing
-    ux, uy = ux + lx + vx_, uy + ly + vy_
+    ux, uy = ux + lx + vx_ + ball_level[0], uy + ly + vy_ + ball_level[1]
     s_max = math.sin(math.radians(model.maxtheta))
     s = math.hypot(ux, uy)
     if s > s_max:
