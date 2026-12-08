@@ -1,5 +1,8 @@
 # Task 3 plan: bounce a ping-pong ball 10 times in a row (while balancing)
 
+> The current plan and spec are in [`bounce-spec.md`](bounce-spec.md) (2026-12-08 evening). This file is the
+> log of what was measured and tried.
+
 ## State at the end of the 2026-12-08 session (read this first)
 
 Scope of the session: sense and plan only; act (the plate's real response) is to be measured next.
