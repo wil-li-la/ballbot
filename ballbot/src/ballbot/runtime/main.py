@@ -1012,9 +1012,9 @@ def live_snapshot(item, fps):
     snap["legs_io"] = np.array(tele_legs, np.float64).reshape(-1, 7) if (stickers is not None and tele_legs) else None
     if stickers is not None and stickers.axis is not None:
         zs = stickers.rise_mm(RING_Z0_MM)
-        snap["stickers"] = {"axis": stickers.axis,
-                            "legs": [(ang, stickers.d[i], stickers.w[i], stickers.mid[i], zs[i])
-                                     for i, (_, ang) in enumerate(STICKER_LEGS)]}
+        snap["stickers"] = {"axis": stickers.axis, "boxes": list(stickers.box), "centres": stickers.centres(),
+                            "w": list(stickers.w), "z": zs,
+                            "dirs": [None if a is None else float(a) for a in stickers._ang]}
     snap["heave"] = None
     if heaver is not None:
         snap["heave"] = {**heaver.cfg, "h": tele_state["h"],

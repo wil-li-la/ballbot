@@ -56,25 +56,21 @@ def _video(s):
         cv2.line(big, P(*cam_c), P(pl[0], pl[1]), (255, 0, 255), 1)
         lines.append("plate centre %+.1f, %+.1f px from the camera centre" % (pl[0] - cam_c[0], pl[1] - cam_c[1]))
     k = s.get("stickers")
-    if k and k.get("axis"):                             # the three stickers: inner edge, sides, corner height
-        for (ang, d, w, mid, z) in k["legs"]:
-            if d != d:
+    if k and k.get("axis"):                             # the three stickers: where each is read, and its corner's height
+        col = (0, 220, 255)
+        for c, w, z, ang in zip(k["centres"], k["w"], k["z"], k["dirs"]):
+            if c is None or ang is None or w != w:
                 continue
-            ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
-            ex, ey = k["axis"][0] + d * ca, k["axis"][1] + d * sa
-            col = (0, 220, 255)
-            if w == w:
-                for u in (mid - w / 2.0, mid + w / 2.0):
-                    a_ = P(ex + 3 * ca - u * sa, ey + 3 * sa + u * ca)
-                    b_ = P(ex + 11 * ca - u * sa, ey + 11 * sa + u * ca)
-                    cv2.line(big, a_, b_, col, 2)
-                cv2.line(big, P(ex - (mid - w / 2.0) * sa, ey + (mid - w / 2.0) * ca),
-                         P(ex - (mid + w / 2.0) * sa, ey + (mid + w / 2.0) * ca), col, 2)
+            ex, ey = math.cos(ang), math.sin(ang)       # the 25 mm side that is measured
+            cv2.line(big, P(c[0] - 0.5 * w * ex, c[1] - 0.5 * w * ey), P(c[0] + 0.5 * w * ex, c[1] + 0.5 * w * ey), col, 2)
+            for sg in (-0.5, 0.5):
+                cv2.line(big, P(c[0] + sg * w * ex + 5 * ey, c[1] + sg * w * ey - 5 * ex),
+                         P(c[0] + sg * w * ex - 5 * ey, c[1] + sg * w * ey + 5 * ex), col, 2)
             if z == z:
-                tx, ty = P(ex - 24 * ca, ey - 24 * sa)
+                tx, ty = P(c[0], c[1])
                 for c_, th in (((0, 0, 0), 3), (col, 1)):
-                    cv2.putText(big, "%+.1f" % z, (tx - 18, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45, c_, th, cv2.LINE_AA)
-        zs = [z for (_, _, _, _, z) in k["legs"] if z == z]
+                    cv2.putText(big, "%+.1f" % z, (tx - 18, ty - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, c_, th, cv2.LINE_AA)
+        zs = [z for z in k["z"] if z == z]
         if len(zs) == 3:
             lines.append("corner heights (mm, stickers): %.1f apart = %s" % (max(zs) - min(zs), "LEVEL" if max(zs) - min(zs) < 2.0 else "TILTED"))
             if pl:
