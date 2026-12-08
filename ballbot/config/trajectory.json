@@ -7,9 +7,12 @@
   "direction": 1,
   "ramp_s": 3.0,
   "ff_gain": 0.6,
-  "settle_mm": 8.0,
+  "settle_mm": 12.0,
   "adapt": 0.4,
   "edge_margin_mm": 5.0,
   "min_outside": 0.9,
-  "max_radius_mm": 55.0
+  "max_radius_mm": 55.0,
+  "settle_speed_mm_s": 40.0,
+  "settle_s": 1.0,
+  "settle_note": "2026-12-08, thicker plate: centre hold wanders 13 x 18 mm (p5-p95) at 14 mm/s net, tracker speed median 27 mm/s (stick-slip). 8 mm / 20 mm/s / 1.5 s was never met in 30 s (longest 0.34 s); tighten again when the hold is retuned."
 }
