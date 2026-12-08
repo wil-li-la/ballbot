@@ -120,6 +120,7 @@ DEFAULTS = {
                               # time: 0.30 s between two impacts = apex 110 mm, which read 71 mm with D 60
     "r_rest_px": 23.1,        # image radius of the ball resting on the plate at h_base
     "optical_center_px": [133.5, 75.0],
+    "level_first": True,      # after a start, a ball must first rest on the plate until the level is learned
     "ready_frames": 3,        # frames a ball in the air is seen before READY (the ramp drive moves nothing
                               # until the ball falls, so READY only needs "there is a ball up there")
     "hand_z_mm": [40.0, 250.0],  # a ball this high above the plate may start an attempt (image radius
@@ -245,6 +246,9 @@ class Bouncer:
         self._r_cfg = self.cfg["r_rest_px"]
         self._rest_r = deque(maxlen=30)
         self._rest_u = deque(maxlen=30)
+        self.level_ok = False                 # level learned from a resting ball since the start
+        self._level_n = 0
+        self._level_prev = None
         self.level_u = (0.0, 0.0)             # tilt (sin, image axes) that holds a resting ball still at this height
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
@@ -593,7 +597,18 @@ class Bouncer:
         if len(self._rest_u) == self._rest_u.maxlen:
             mx = sum(u[0] for u in self._rest_u) / len(self._rest_u)
             my = sum(u[1] for u in self._rest_u) / len(self._rest_u)
-            self.level_u = (0.7 * self.level_u[0] + 0.3 * mx, 0.7 * self.level_u[1] + 0.3 * my)
+            if self._level_n == 0:
+                self.level_u = (mx, my)                        # first reading since the start: taken as it is
+            else:
+                self.level_u = (0.7 * self.level_u[0] + 0.3 * mx, 0.7 * self.level_u[1] + 0.3 * my)
+            # learned: three windows in a row (30 frames each) that agree within 0.5 deg
+            same = self._level_prev is not None and math.hypot(mx - self._level_prev[0], my - self._level_prev[1]) < 0.009
+            self._level_n = self._level_n + 1 if (same or self._level_n == 0) else 1
+            self._level_prev = (mx, my)
+            if self._level_n >= 3 and not self.level_ok:
+                self.level_ok = True
+                print(f"[BOUNCE] level from the resting ball: tilt held {math.degrees(math.asin(min(1.0, math.hypot(*self.level_u)))):.2f} deg "
+                      f"({self.level_u[0]:+.4f}, {self.level_u[1]:+.4f}) at h={self.h:.2f}", flush=True)
             self._rest_u.clear()
 
     def _learn_rest(self, r):
@@ -686,10 +701,16 @@ class Bouncer:
             self.fired = set()
             if z is not None and z < c["impact_max_mm"]:
                 ux, uy = pid_cmd                               # ball on the plate: balance it
-                self.message = "ball on the plate: balancing. Pick it up to start"
+                if c["level_first"] and not self.level_ok:
+                    self.message = f"levelling with the ball ({min(self._level_n, 3)}/3): leave it on the plate"
+                else:
+                    self.message = "level OK: pick the ball up to start"
                 self._ready_n = 0
                 self._learn_rest(r)
                 self._learn_level(pid_cmd, xm, ym)
+            elif c["level_first"] and not self.level_ok:
+                self._ready_n = 0
+                self.message = "put the ball on the plate first: it levels the plate"
             elif z is not None and c["hand_z_mm"][0] <= z <= c["hand_z_mm"][1]:
                 # the ball held in the fingertips (~15 cm up): a circle of that size, seen steadily
                 self._ready_n += 1
