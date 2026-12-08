@@ -12,6 +12,8 @@ config/heave.json, read again whenever it changes:
             "deg": h_deg / lo_deg / hi_deg are the model angle sent to all three legs alike (61.9 = 8.26 cm,
             larger = lower), past the heights the kinematics solve; calibration.json still clamps each servo.
             The trace and the dashboard then show the height the model gives that angle.
+  leg       unit "deg" only: 0 = all three legs follow the wave (default); 1, 2 or 3 = only that leg does,
+            the other two stay at h_deg (one leg's own lost motion, read from the ring centre's shift)
   lash      how the legs' lost motion is taken out of the command (controller.py): "model" = inverse of
             the measured hysteresis (default), "take_up" = the fixed take-up balance and circle use,
             "none" = raw angles, to measure the lost motion itself
@@ -36,7 +38,7 @@ H0 = 8.26                    # the height balance and circle run at, cm
 H_MIN, H_MAX = 6.5, 10.0     # the linkage solves 6.496-10.03 cm
 REF_S = 3.0
 DEFAULTS = {"wave": "hold", "h_cm": H0, "lo_cm": 7.4, "hi_cm": 9.2, "period_s": 4.0, "level": True,
-            "unit": "cm", "h_deg": 61.92, "lo_deg": 50.0, "hi_deg": 75.0, "lash": "model", "balance": False}
+            "unit": "cm", "h_deg": 61.92, "lo_deg": 50.0, "hi_deg": 75.0, "lash": "model", "balance": False, "leg": 0}
 
 
 def _angle_table():
@@ -84,7 +86,7 @@ class Heaver:
         self.t_start = time.perf_counter()
         self.t0 = self.t_start           # start of the current wave
         self._h = H0
-        self.angle = None                # unit "deg": the model angle to send to all three legs, else None
+        self.angle = None                # unit "deg": the model angles to send to the three legs, else None
         self._h_since = self.t_start     # since when the commanded height has not changed
         self._last = self.t_start
         self.waiting = False             # balance: no ball seen, the wave stands still
@@ -140,8 +142,9 @@ class Heaver:
                 k = 0.5 - 0.5 * math.cos(2.0 * math.pi * u)
             h = lo + k * (hi - lo)
         if deg:
-            self.angle = min(max(h, 0.0), 130.0)
-            h = height_of(self.angle)
+            a, leg = min(max(h, 0.0), 130.0), int(c["leg"])
+            self.angle = [a if leg in (0, k + 1) else float(c["h_deg"]) for k in range(3)]
+            h = height_of(a)
         else:
             h = min(max(h, H_MIN), H_MAX)
         if h != self._h:

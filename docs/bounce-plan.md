@@ -74,6 +74,22 @@ level plate (hold / triangle / sine / square) and the dashboard shows commanded 
 - The earlier heave runs with a ball and `level: false` let the old level-from-ball learner write a wrong
   `level_ref.json` (restored by hand to the 13:36 value); heave no longer runs that learner.
 
+### Lost-motion model per leg (2026-12-08)
+
+- `heave.json` `leg: 1|2|3` (unit deg) sweeps one leg alone; its effective angle is read from the ring
+  centre's shift along that leg's axis. Raw loop width at 62 deg: 10.7 / 5.9 / 0.6 deg (s1 / s2 / s3), so the
+  legs are far from alike. Each leg now has its own `lost_motion` in `calibration.json` (the common fit
+  stays as the fallback).
+- With the per-leg inverse: one leg alone, rising vs falling branch mostly within 1-2 px (raw 8.9 / 6.4 /
+  0.5 px), single jumps of 3-5 px left on s1 (stick-slip); all legs together <= 1.7 mm.
+- Ball staircase again: kept from 9.45 down to 7.35 cm, lost at 7.2 cm (needs ~9 deg). Tilt needed at
+  8.26 cm: 6.9 deg@134 at the start, 5.2@106 coming from above, 6.5@136 coming from below: the same from
+  the same side (0.5 deg), ~3 deg apart between sides. So the direction dependence is NOT gone; the
+  level learner's lag (0.4 /s, 6 s a step) is mixed into that number.
+- The tilt needed grows from ~3 deg at 9.3 cm to ~9 deg at 7.35 cm, always towards the s1 side: a static
+  per-leg error (s1's real angle against the command), which should be a per-leg offset over height and
+  not a tilt, since as a tilt it uses up the tilt range at the bottom.
+
 ## State at the earlier pause (2026-12-08 ~01:15, before the sense and plan rework)
 
 Not achieved: 10 bounces. Best real attempts: 3-5 bounces. Balance and circle have NOT been re-run

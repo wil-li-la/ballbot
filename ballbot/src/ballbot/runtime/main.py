@@ -569,7 +569,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
     if heaver is not None:
         robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
     if heaver is not None and heaver.angle is not None:
-        robot.set_motor_angles(heaver.angle, heaver.angle, heaver.angle)   # act test, unit "deg": no kinematics
+        robot.set_motor_angles(*heaver.angle)   # act test, unit "deg": no kinematics
     else:
         robot.Goto_N_time_spherical(theta, phi, h)
     tele_record(now, t_frame, h, theta, phi)

@@ -274,7 +274,7 @@ class RobotController:
         nearest command whose effective angle is a, and commits the plays to it. A request closer than
         BACKLASH_EPS to the present effective angle changes nothing, so noise does not swing the command
         through the dead zone."""
-        m = self.cal.get("lost_motion")
+        m = self.cal[name].get("lost_motion") or self.cal.get("lost_motion")    # the leg's own fit, else the common one
         if not m:
             return self._take_up(name, a)
         r, w = m["r"], m["w"]
@@ -308,8 +308,7 @@ class RobotController:
         can be ~5 deg off per leg, i.e. the same command gives a plate tilted several degrees differently
         from one start to the next (2026-12-08: a ball rested at the centre at 1.2 deg of command in one
         run and 8.4 deg in the next)."""
-        m = self.cal.get("lost_motion")
-        if not (self.armed and self.hw_enabled and m):
+        if not (self.armed and self.hw_enabled and (self.cal.get("lost_motion") or self.cal["s1"].get("lost_motion"))):
             return
         names = ("s1", "s2", "s3")
         steps = max(1, int(ramp_s / 0.02))
@@ -319,6 +318,7 @@ class RobotController:
             time.sleep(ramp_s / steps)
         time.sleep(hold_s)
         for n, v in zip(names, c):               # every play has been dragged to the rising side
+            m = self.cal[n].get("lost_motion") or self.cal["lost_motion"]
             self._plays[n] = {"z": [v - r for r in m["r"]], "cmd": v}
 
     def _force_servo_angles(self, s1, s2, s3):
