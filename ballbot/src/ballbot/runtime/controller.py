@@ -160,6 +160,19 @@ class RobotController:
         else:
             self.calibration_file = str(calibration_file)
             self.cal = _ensure_fields(load_calibration(self.calibration_file))
+        # PWM frame rate: how often a servo is told its position. 50 Hz is the standard; 100 Hz halves the
+        # wait for the next pulse and holds stiffer, and an analog MG995 runs warmer (user's go-ahead
+        # 2026-12-08).
+        self.pwm_hz = int(os.getenv("BALLBOT_PWM_HZ") or self.cal.get("pwm_hz", 50))
+        if self.kit is not None:
+            self.kit._pca.frequency = self.pwm_hz
+            for s in (self.s1, self.s2, self.s3):
+                # the library turns the pulse range into duty cycles once, at the frame rate of that
+                # moment: without this the pulses keep their old duty and come out half as long at 100 Hz
+                # (2026-12-08: that drove the legs past their range and one came off)
+                s.set_pulse_width_range(500, 2500)
+        self._pulse_checks = 5
+        print(f"[SERVO] PWM {self.pwm_hz} Hz", flush=True)
 
         # Basic print for visibility (HMI may not show; logs should capture)
         print(
@@ -240,6 +253,20 @@ class RobotController:
         self.s2.angle = c2
         self.s3.angle = c3
         self.last_servo = (c1, c2, c3)        # what was sent, deg (the servos give no feedback)
+        if getattr(self, "_pulse_checks", 0) > 0:
+            # read back what the board will really send, for the first commands of a run: the pulse must be
+            # 500 us + angle * 2000 / 180, whatever the frame rate
+            self._pulse_checks -= 1
+            for name, s, c in (("s1", self.s1, c1), ("s2", self.s2, c2), ("s3", self.s3, c3)):
+                got = s._pwm_out.duty_cycle / 65535.0 / self.kit._pca.frequency * 1e6
+                want = 500.0 + c * 2000.0 / SERVO_RANGE_DEG
+                if abs(got - want) > 40.0:
+                    self.s1.angle = self.s2.angle = self.s3.angle = None      # stop driving the servos
+                    self.armed = False
+                    raise RuntimeError(f"servo {name}: pulse read back {got:.0f} us, commanded {want:.0f} us "
+                                       f"(PWM {self.kit._pca.frequency:.1f} Hz). Servos released.")
+            if self._pulse_checks == 0:
+                print(f"[SERVO] pulses read back as commanded at {self.kit._pca.frequency:.1f} Hz", flush=True)
 
         if self.debug:
             now = time.time()
