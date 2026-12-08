@@ -22,9 +22,15 @@ class LegMap:
             leg = m["legs"][n]
             a = np.array(leg["servo_deg"], float)
             # height falls as the angle grows: turned round so np.interp gets rising heights
+            self.line = getattr(self, "line", []) + [(float(leg["deg_at_0"]), float(leg["mm_per_deg"]))]
             self.legs.append({k: (np.array(leg[k], float)[::-1] + np.arange(len(a)) * 1e-6, a[::-1]) for k in ("z_up", "z_down")})
         self._z = [None] * 3
         self._dir = ["z_up"] * 3
+
+    def servo_deg_line(self, want_mm):
+        """The same from each leg's straight line (angle at 0 mm, mm per deg): no branches, so the play
+        is left in, for feedback to take out."""
+        return [a0 + min(max(float(z), self.range_mm[0]), self.range_mm[1]) / k for z, (a0, k) in zip(want_mm, self.line)]
 
     def servo_deg(self, want_mm):
         """Servo angles (deg, as sent) that put the three corners at want_mm (one height each)."""

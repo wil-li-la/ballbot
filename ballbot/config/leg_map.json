@@ -82,7 +82,10 @@
     -6.55,
     -7.63
    ],
-   "z_down_rms_mm": 0.51
+   "z_down_rms_mm": 0.51,
+   "mm_per_deg": -0.3721,
+   "deg_at_0": 27.57,
+   "line_rms_mm": 0.52
   },
   "s2": {
    "servo_deg": [
@@ -161,7 +164,10 @@
     -8.89,
     -10.63
    ],
-   "z_down_rms_mm": 0.62
+   "z_down_rms_mm": 0.62,
+   "mm_per_deg": -0.3709,
+   "deg_at_0": 36.38,
+   "line_rms_mm": 0.26
   },
   "s3": {
    "servo_deg": [
@@ -240,7 +246,10 @@
     -15.01,
     -15.96
    ],
-   "z_down_rms_mm": 0.63
+   "z_down_rms_mm": 0.63,
+   "mm_per_deg": -0.8067,
+   "deg_at_0": 35.1,
+   "line_rms_mm": 0.23
   }
  },
  "w0_px": [

@@ -74,6 +74,12 @@ def fit(rows):
             res = z[m] - np.interp(a[m], grid, zz)
             leg[key] = [round(float(v), 2) for v in zz]
             leg[key + "_rms_mm"] = round(float(np.sqrt(np.mean(res ** 2))), 2)
+        # the straight line through the middle of the two curves: the angle that gives 0 mm, and mm per deg
+        mid = 0.5 * (np.array(leg["z_up"]) + np.array(leg["z_down"]))
+        k = (grid > grid[0] + PLAY_DEG) & (grid < grid[-1] - PLAY_DEG)
+        slope, icpt = np.polyfit(grid[k], mid[k], 1)
+        leg["mm_per_deg"], leg["deg_at_0"] = round(float(slope), 4), round(float(-icpt / slope), 2)
+        leg["line_rms_mm"] = round(float(np.sqrt(np.mean((mid[k] - (slope * grid[k] + icpt)) ** 2))), 2)
         lo_all.append(max(leg["z_up"][-1], leg["z_down"][-1]))
         hi_all.append(min(leg["z_up"][0], leg["z_down"][0]))
         legs[name] = leg
@@ -99,5 +105,6 @@ if __name__ == "__main__":
     print("range every corner reaches: %+.1f .. %+.1f mm" % tuple(m["range_mm"]))
     for n, leg in m["legs"].items():
         g = np.array(leg["servo_deg"]); up = np.array(leg["z_up"]); dn = np.array(leg["z_down"])
+        print("%s: line %.3f mm/deg, 0 mm at %.1f deg (rms %.2f mm)" % (n, leg["mm_per_deg"], leg["deg_at_0"], leg["line_rms_mm"]))
         print("%s: servo %.0f..%.0f deg | up %+.1f..%+.1f mm (rms %.2f) | down %+.1f..%+.1f mm (rms %.2f) | gap mid %.1f mm"
               % (n, g[0], g[-1], up[0], up[-1], leg["z_up_rms_mm"], dn[0], dn[-1], leg["z_down_rms_mm"], (dn - up)[len(g) // 2]))

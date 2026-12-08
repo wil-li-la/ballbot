@@ -503,6 +503,7 @@ def predict(x, y, vel, now):
 stickers = StickerTracker() if RUN_MODE == "heave" else None
 _stk = {"corr": [0.0, 0.0, 0.0], "t": None, "log": None}
 STICKER_CORR_MAX = 30.0      # deg
+LEG_MODEL_MM_PER_DEG = 0.8
 LEG_MAP_PATH = REPO_ROOT / "config" / "leg_map.json"
 leg_map = LegMap(LEG_MAP_PATH) if (RUN_MODE == "heave" and LEG_MAP_PATH.exists()) else None
 LEG_SHIFT = [apply_cal(0.0, {**robot.cal[n], "min": -1e9, "max": 1e9}) for n in ("s1", "s2", "s3")]
@@ -537,7 +538,9 @@ def sticker_servo(now, h):
     if on:
         for i in range(3):
             if rise[i] == rise[i]:                 # corner lower than wanted = raise = a smaller model angle
-                c = _stk["corr"][i] - float(heaver.cfg["servo_gain"]) * (want - rise[i]) * dt
+                # servo_gain is for a leg that moves as the model says; one that moves less gets more
+                g = float(heaver.cfg["servo_gain"]) * (min(LEG_MODEL_MM_PER_DEG / abs(leg_map.line[i][1]), 4.0) if leg_map is not None else 1.0)
+                c = _stk["corr"][i] - g * (want - rise[i]) * dt
                 _stk["corr"][i] = min(max(c, -STICKER_CORR_MAX), STICKER_CORR_MAX)
     else:
         _stk["corr"] = [0.0, 0.0, 0.0]
@@ -570,9 +573,10 @@ def sticker_angles(h):
     if heaver.angle is not None or c["balance"]:
         return None
     if c["map"] and leg_map is not None:
-        want = (h - HEAVE_H0) * 10.0
+        want = [(h - HEAVE_H0) * 10.0] * 3
         # the map gives servo angles; set_motor_angles takes model angles = servo angle - the leg's own shift
-        return [a - sh for a, sh in zip(leg_map.servo_deg([want] * 3), LEG_SHIFT)]
+        a = leg_map.servo_deg_line(want) if c["map"] == "linear" else leg_map.servo_deg(want)
+        return [v - sh + (k if c["servo"] else 0.0) for v, sh, k in zip(a, LEG_SHIFT, _stk["corr"])]
     return [heave_angle_of(h) + k for k in _stk["corr"]] if c["servo"] else None
 
 

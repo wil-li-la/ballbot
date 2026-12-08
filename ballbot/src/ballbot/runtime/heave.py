@@ -47,7 +47,8 @@ DEFAULTS = {"wave": "hold", "h_cm": H0, "lo_cm": 7.4, "hi_cm": 9.2, "period_s": 
             # the leg's angle is corrected at servo_gain deg/s per mm that its corner is off the height asked
             "servo": False, "servo_gain": 2.0,
             # "map": True (unit "cm") = each leg's angle comes from its own measured map of corner height
-            # against servo angle (config/leg_map.json, runtime/legmap.py) in place of the kinematics
+            # against servo angle (config/leg_map.json, runtime/legmap.py) in place of the kinematics; "linear" =
+            # that map's straight line per leg (no up / down branches). "servo" then corrects on top of it
             "map": False}
 
 
