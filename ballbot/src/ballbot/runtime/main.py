@@ -26,6 +26,7 @@ from .trajectory import Trajectory
 from .sense import SenseMonitor
 from .panel import RING_PX_PER_MM, RING_Z0_MM
 from .stickers import StickerTracker, LEGS as STICKER_LEGS
+from .legmap import LegMap
 from .bounce import DEFAULTS as BOUNCE_DEFAULTS
 
 #-----------------------------
@@ -502,6 +503,9 @@ def predict(x, y, vel, now):
 stickers = StickerTracker() if RUN_MODE == "heave" else None
 _stk = {"corr": [0.0, 0.0, 0.0], "t": None, "log": None}
 STICKER_CORR_MAX = 30.0      # deg
+LEG_MAP_PATH = REPO_ROOT / "config" / "leg_map.json"
+leg_map = LegMap(LEG_MAP_PATH) if (RUN_MODE == "heave" and LEG_MAP_PATH.exists()) else None
+LEG_SHIFT = [apply_cal(0.0, {**robot.cal[n], "min": -1e9, "max": 1e9}) for n in ("s1", "s2", "s3")]
 LEG_IO_DELAY_S = 0.12
 tele_legs = deque(maxlen=1500)   # (t, servo deg sent to s1 s2 s3, corner height mm of s1 s2 s3): ~80 s
 
@@ -511,6 +515,10 @@ def sticker_servo(now, h):
     s = stickers
     if s is None or s.axis is None:
         return None
+    if s.d0 is None and leg_map is not None and leg_map.w0:
+        # heights are measured from the map's zero (sticker widths are absolute): nothing to wait for
+        s.d0, s.w0, s.mid0 = [0.0] * 3, list(leg_map.w0), [0.0] * 3
+        print(f"[STICKERS] zero from leg_map.json: widths {leg_map.w0} px", flush=True)
     if s.d0 is None:
         if heaver.at_ref(now) and s.fresh:
             s.fresh = False
@@ -557,7 +565,15 @@ def sticker_servo(now, h):
 
 
 def sticker_angles(h):
-    return [heave_angle_of(h) + c for c in _stk["corr"]] if _stk.get("h_corr") else None
+    """Model angles for the act test when the legs are not on the bare kinematics, else None."""
+    c = heaver.cfg
+    if heaver.angle is not None or c["balance"]:
+        return None
+    if c["map"] and leg_map is not None:
+        want = (h - HEAVE_H0) * 10.0
+        # the map gives servo angles; set_motor_angles takes model angles = servo angle - the leg's own shift
+        return [a - sh for a, sh in zip(leg_map.servo_deg([want] * 3), LEG_SHIFT)]
+    return [heave_angle_of(h) + k for k in _stk["corr"]] if c["servo"] else None
 
 
 def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):

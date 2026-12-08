@@ -32,7 +32,8 @@ import cv2
 import numpy as np
 
 LEGS = (("s1", 31.0), ("s2", 270.0), ("s3", 146.0))     # image direction of each sticker from the axis, deg
-D_GUESS = (70.0, 55.0, 59.0)                            # px from the axis to the inner edge at 8.26 cm
+D_GUESS = (72.0, 49.0, 68.0)                            # px from the ring centre to the inner edge ...
+D_GUESS_RING = 95.0                                     # ... when the ring radius is this many px
 HALF_WIN = 14.0                                         # px searched either side of the last position
 OFFSETS = tuple(range(-8, 9, 2))                        # parallel rays across the sticker, px
 MIN_STEP = 8.0
@@ -105,7 +106,7 @@ class StickerTracker:
             if math.isnan(d):
                 self._miss[i] += 1
                 if self._miss[i] > LOST_FRAMES:
-                    self._last[i] = self.d0[i] if self.d0 else D_GUESS[i]
+                    self._last[i] = D_GUESS[i] * self.ring_r / D_GUESS_RING
             else:
                 self._miss[i], self._last[i] = 0, d
         self._sides(bgr)
@@ -155,6 +156,11 @@ class StickerTracker:
                 a_ = peak(r, 1.0, -SIDE_HALF, SIDE_HALF - 16.0)
                 b_ = peak(r, -1.0, a_ + 16.0, SIDE_HALF) if a_ is not None else None
                 if a_ is not None and b_ is not None:
+                    # a side that may lie outside the picture: the step found is not the sticker's
+                    # (at the bottom of the travel the two lower stickers reach the frame's edge)
+                    wmax = WIDTH_PER_RING[1] * self.ring_r
+                    if out[r][((uu >= b_) & (uu <= a_ + wmax)) | ((uu >= b_ - wmax) & (uu <= a_))].any():
+                        continue
                     ls.append(a_)
                     rs.append(b_)
             wv = mv = math.nan
