@@ -38,7 +38,11 @@ H0 = 8.26                    # the height balance and circle run at, cm
 H_MIN, H_MAX = 6.5, 10.0     # the linkage solves 6.496-10.03 cm
 REF_S = 3.0
 DEFAULTS = {"wave": "hold", "h_cm": H0, "lo_cm": 7.4, "hi_cm": 9.2, "period_s": 4.0, "level": True,
-            "unit": "cm", "h_deg": 61.92, "lo_deg": 50.0, "hi_deg": 75.0, "lash": "model", "balance": False, "leg": 0}
+            "unit": "cm", "h_deg": 61.92, "lo_deg": 50.0, "hi_deg": 75.0, "lash": "model", "balance": False, "leg": 0,
+            # jog (tools/dashboard /jog, finding the mechanism's own end stops by hand): "legs_deg" = one
+            # model angle per leg, held; "clamp": False lets the servos use their whole 0-180 deg instead of
+            # calibration.json's min / max
+            "legs_deg": None, "clamp": True}
 
 
 def _angle_table():
@@ -144,6 +148,9 @@ class Heaver:
         if deg:
             a, leg = min(max(h, 0.0), 130.0), int(c["leg"])
             self.angle = [a if leg in (0, k + 1) else float(c["h_deg"]) for k in range(3)]
+            if c["legs_deg"] and c["wave"] == "hold" and now - self.t_start >= REF_S:
+                self.angle = [min(max(float(v), -60.0), 240.0) for v in c["legs_deg"]]
+                a = sum(self.angle) / 3.0
             h = height_of(a)
         else:
             h = min(max(h, H_MIN), H_MAX)

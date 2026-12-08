@@ -16,6 +16,10 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
 import cv2
 
 from ballbot.runtime import panel
@@ -51,11 +55,122 @@ def reader():
             time.sleep(1.0)
 
 
+# ---- /jog: find the mechanism's own end stops by hand (act test, scripts/demo.sh heave) ----
+# Buttons move all legs or one leg by a step, with the lost-motion compensation off and the software
+# clamps open (heave.json "legs_deg", "clamp": false), so what stops the plate is the hardware. The page
+# shows the plate's real height from the ring and how far the last press moved it; "mark" appends the
+# position to config/act_limits.json.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+HEAVE_PATH = Path(os.getenv("BALLBOT_HEAVE", str(REPO_ROOT / "config" / "heave.json")))
+LIMITS_PATH = REPO_ROOT / "config" / "act_limits.json"
+TRACE_PATH = os.getenv("BALLBOT_TRACE", "/tmp/trace.csv")
+JOG_MID = 61.92                                   # model angle at 8.26 cm; a larger angle = lower
+RING_Z0_MM = 88.6
+jog = {"legs": [JOG_MID] * 3, "before": None, "t_press": 0.0, "r0": None}
+
+
+def ring_now():
+    """(ok, cx, cy, r) of the plate's ring from the runtime's trace, newest line."""
+    try:
+        with open(TRACE_PATH, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(f.tell() - 600, 0))
+            c = f.read().decode(errors="replace").strip().splitlines()[-1].split(",")
+        return c[10] == "1", float(c[11]), float(c[12]), float(c[13])
+    except (OSError, ValueError, IndexError):
+        return False, 0.0, 0.0, 0.0
+
+
+def jog_state():
+    ok, cx, cy, r = ring_now()
+    with lock:
+        snap = latest["snap"]
+    if ok and jog["r0"] is None and jog["legs"] == [JOG_MID] * 3:
+        jog["r0"] = r                              # the ring at the middle position: heights are relative to it
+    mm = RING_Z0_MM * (jog["r0"] / r - 1.0) if ok and jog["r0"] else None
+    moved = None
+    if mm is not None and jog["before"] is not None and time.time() - jog["t_press"] > 0.6:
+        moved = mm - jog["before"]
+    servo = [round(float(v), 1) for v in snap["last_servo"]] if snap and snap.get("last_servo") else None
+    return {"legs": jog["legs"], "servo": servo, "ring": ok, "mm": mm, "moved": moved, "cx": cx, "cy": cy, "r": r,
+            "heave": bool(snap and snap.get("heave"))}
+
+
+def jog_send():
+    cfg = {"wave": "hold", "unit": "deg", "h_deg": JOG_MID, "legs_deg": jog["legs"], "lash": "none",
+           "level": False, "balance": False, "clamp": False}
+    tmp = HEAVE_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg))
+    tmp.replace(HEAVE_PATH)
+
+
+def jog_do(path, q):
+    if path == "/jog/step":
+        leg, d = int(q["leg"][0]), max(-5.0, min(5.0, float(q["d"][0])))
+        st = jog_state()
+        jog["before"], jog["t_press"] = st["mm"], time.time()
+        jog["legs"] = [round(a + d, 2) if leg in (0, k + 1) else a for k, a in enumerate(jog["legs"])]
+        jog_send()
+    elif path == "/jog/home":
+        jog["legs"], jog["before"] = [JOG_MID] * 3, None
+        jog_send()
+    elif path == "/jog/mark":
+        st = jog_state()
+        rows = json.loads(LIMITS_PATH.read_text()) if LIMITS_PATH.exists() else []
+        rows.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "which": q["w"][0], "legs_model_deg": st["legs"],
+                     "servo_deg": st["servo"], "plate_mm_from_middle": None if st["mm"] is None else round(st["mm"], 1),
+                     "ring": [round(st["cx"], 1), round(st["cy"], 1), round(st["r"], 2)] if st["ring"] else None})
+        LIMITS_PATH.write_text(json.dumps(rows, indent=1))
+    st = jog_state()
+    st["marks"] = json.loads(LIMITS_PATH.read_text())[-6:] if LIMITS_PATH.exists() else []
+    return st
+
+
+JOG_PAGE = """<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#181818;color:#ddd;font:15px sans-serif}img{width:100%;max-width:900px}
+button{font-size:20px;padding:12px 14px;margin:3px;border-radius:8px;border:0;background:#3a3a3a;color:#fff}
+button:active{background:#777}.up{background:#1f6f3a}.dn{background:#8a4a14}.mk{background:#1d4ed8}
+#s{font:15px monospace;white-space:pre;padding:6px 10px}.row{padding:2px 8px}b{display:inline-block;width:8.5em}</style></head>
+<body><img src="/live"><div id="s">...</div>
+<div class="row"><b>三支腳一起</b><button class="up" onclick="st(0,-3)">▲▲ 3°</button><button class="up" onclick="st(0,-1)">▲ 1°</button>
+<button class="dn" onclick="st(0,1)">▼ 1°</button><button class="dn" onclick="st(0,3)">▼▼ 3°</button></div>
+<div class="row"><b>s1 (輸出 13)</b><button class="up" onclick="st(1,-1)">▲</button><button class="dn" onclick="st(1,1)">▼</button></div>
+<div class="row"><b>s2 (輸出 11)</b><button class="up" onclick="st(2,-1)">▲</button><button class="dn" onclick="st(2,1)">▼</button></div>
+<div class="row"><b>s3 (輸出 14)</b><button class="up" onclick="st(3,-1)">▲</button><button class="dn" onclick="st(3,1)">▼</button></div>
+<div class="row"><button class="mk" onclick="go('/jog/mark?w=top')">記錄：最高</button>
+<button class="mk" onclick="go('/jog/mark?w=bottom')">記錄：最低</button><button onclick="go('/jog/home')">回中間</button></div>
+<script>
+function show(j){let f=v=>v==null?'--':v.toFixed(1);
+ let t=(j.heave?'':'!! 目前不是 act 測試模式，按鈕不會動 (demo.sh heave)\n')+
+ '盤面高度（相對中間）: '+(j.ring?f(j.mm)+' mm':'看不到圓環')+'    上一次按鍵移動: '+(j.moved==null?'--':f(j.moved)+' mm'+(Math.abs(j.moved)<0.3?'   ← 沒有動':''))+
+ '\n模型角 s1/s2/s3: '+j.legs.map(f).join(' / ')+'    伺服角: '+(j.servo?j.servo.map(f).join(' / '):'--')+'  (0 或 180 = 伺服自己的極限)';
+ if(j.marks)t+='\n'+j.marks.map(m=>m.time.slice(11)+' '+m.which+'  伺服 '+(m.servo_deg||[]).join('/')+'  盤面 '+m.plate_mm_from_middle+' mm').join('\n');
+ document.getElementById('s').textContent=t}
+let marks=null;
+function go(u){fetch(u).then(r=>r.json()).then(j=>{marks=j.marks;show(j)})}
+function st(l,d){go('/jog/step?leg='+l+'&d='+d)}
+setInterval(()=>fetch('/jog/state').then(r=>r.json()).then(j=>{j.marks=marks;show(j)}),300);go('/jog/state2');
+</script></body></html>""".encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_GET(self):
+        u = urlparse(self.path)
+        if u.path.startswith("/jog"):
+            if u.path == "/jog":
+                body, kind = JOG_PAGE, "text/html; charset=utf-8"
+            else:
+                st = jog_state() if u.path == "/jog/state" else jog_do(u.path, parse_qs(u.query))
+                body, kind = json.dumps(st).encode(), "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/live":
             body = (b'<html><body style="margin:0;background:#181818;text-align:center">'
                     b'<img src="/live" style="max-width:100vw;max-height:100vh"></body></html>')

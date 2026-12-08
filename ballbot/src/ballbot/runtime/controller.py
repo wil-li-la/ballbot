@@ -229,9 +229,12 @@ class RobotController:
         fix = {"take_up": self._take_up, "model": self._invert}.get(self.lash_mode)
         if fix is not None:
             a1, a2, a3 = (fix(n, a) for n, a in (("s1", a1), ("s2", a2), ("s3", a3)))
-        c1 = apply_cal(a1, self.cal["s1"])
-        c2 = apply_cal(a2, self.cal["s2"])
-        c3 = apply_cal(a3, self.cal["s3"])
+        cal = self.cal
+        if getattr(self, "open_clamps", False):     # jog: the servo's whole range, to find the real end stops
+            cal = {n: {**self.cal[n], "min": 0.0, "max": float(SERVO_RANGE_DEG)} for n in ("s1", "s2", "s3")}
+        c1 = apply_cal(a1, cal["s1"])
+        c2 = apply_cal(a2, cal["s2"])
+        c3 = apply_cal(a3, cal["s3"])
 
         self.s1.angle = c1
         self.s2.angle = c2

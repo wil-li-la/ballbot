@@ -582,6 +582,7 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
         robot.lash_mode = {"none": None}.get(bouncer.cfg["lash"], bouncer.cfg["lash"])
     if heaver is not None:
         robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
+        robot.open_clamps = not heaver.cfg["clamp"]
     if heaver is not None and heaver.angle is not None:
         robot.set_motor_angles(*heaver.angle)   # act test, unit "deg": no kinematics
     else:
