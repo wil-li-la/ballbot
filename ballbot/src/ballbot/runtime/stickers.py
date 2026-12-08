@@ -31,8 +31,10 @@ import math
 import cv2
 import numpy as np
 
-LEGS = (("s1", 31.0), ("s2", 270.0), ("s3", 146.0))     # image direction of each sticker from the axis, deg
-D_GUESS = (72.0, 49.0, 68.0)                            # px from the ring centre to the inner edge ...
+# 2026-12-08 evening: the user moved the stickers ~20 mm towards the centre (they left the frame at the
+# bottom of the travel); before that 31 / 270 / 146 deg at 72 / 49 / 68 px.
+LEGS = (("s1", 25.0), ("s2", 268.0), ("s3", 150.0))     # image direction of each sticker from the axis, deg
+D_GUESS = (45.0, 45.0, 45.0)                            # px from the ring centre to the inner edge ...
 D_GUESS_RING = 95.0                                     # ... when the ring radius is this many px
 HALF_WIN = 14.0                                         # px searched either side of the last position
 OFFSETS = tuple(range(-8, 9, 2))                        # parallel rays across the sticker, px
@@ -41,6 +43,13 @@ LOST_FRAMES = 20
 SIDE_DEPTHS = (3.0, 5.0, 7.0, 9.0, 11.0)                # px beyond the inner edge where the sides are read
 SIDE_HALF = 34.0                                        # px either side of the ray
 SIDE_MIN_STEP = 6.0
+SIDE_SCAN = (0.0, 16.0, -16.0, 28.0, -28.0)             # px across the ray tried in turn while a sticker's sides are not found
+# The ceiling lamps seen through the plate are far brighter than a sticker (metric ~100 against ~50, tiles
+# ~35); the sticker over s3 now sits right beside one. Anything above LAMP is not sticker: it counts as
+# tile, and a sticker side that touches it is not read (the paper lets the lamp through, so the side is
+# then somewhere under the glare).
+LAMP = 72.0
+LAMP_FILL = 35.0
 WIDTH_PER_RING = (0.30, 0.44)                           # sticker width / ring radius accepted (0.37 measured)
 
 
@@ -55,6 +64,10 @@ class StickerTracker:
         self.mid0 = None
         self._last = list(D_GUESS)
         self._miss = [0] * 3
+        # where across its ray each sticker's middle is, px: the rays and the side search follow it (the
+        # stickers are stuck by hand, not centred on the directions in LEGS)
+        self._u0 = [0.0] * 3
+        self._wmiss = [0] * 3
         self._ref = []
         self.fresh = False                # a new measurement since it was last used
 
@@ -76,8 +89,8 @@ class StickerTracker:
             a = math.radians(ang)
             ca, sa = math.cos(a), math.sin(a)
             ds = self._last[i] + steps
-            xs.append(self.axis[0] + ds[None, :] * ca - offs[:, None] * sa)
-            ys.append(self.axis[1] + ds[None, :] * sa + offs[:, None] * ca)
+            xs.append(self.axis[0] + ds[None, :] * ca - (offs[:, None] + self._u0[i]) * sa)
+            ys.append(self.axis[1] + ds[None, :] * sa + (offs[:, None] + self._u0[i]) * ca)
             d_of.append(ds)
         x = np.concatenate(xs).astype(np.float32)
         y = np.concatenate(ys).astype(np.float32)
@@ -85,6 +98,7 @@ class StickerTracker:
         inside = (x >= 1) & (x < w - 2) & (y >= 1) & (y < h - 2)
         lab = cv2.cvtColor(cv2.remap(bgr, x, y, cv2.INTER_LINEAR), cv2.COLOR_BGR2LAB).astype(np.float32)
         m = lab[:, :, 0] * (100.0 / 255.0) - 2.0 * (lab[:, :, 2] - 128.0)
+        m[m > LAMP] = LAMP_FILL
         n, nr = 8, len(OFFSETS)                                          # 4 px each side of the step
         c = np.cumsum(np.concatenate((np.zeros((m.shape[0], 1), np.float32), m), axis=1), axis=1)
         g = (c[:, 2 * n:] - 2.0 * c[:, n:-n] + c[:, :-2 * n]) / n        # mean after - mean before
@@ -122,14 +136,16 @@ class StickerTracker:
             a = math.radians(ang)
             ca, sa = math.cos(a), math.sin(a)
             dd = (self.d[i] if self.d[i] == self.d[i] else self._last[i]) + deps
-            xs.append(self.axis[0] + dd[:, None] * ca - u[None, :] * sa)
-            ys.append(self.axis[1] + dd[:, None] * sa + u[None, :] * ca)
+            xs.append(self.axis[0] + dd[:, None] * ca - (u[None, :] + self._u0[i]) * sa)
+            ys.append(self.axis[1] + dd[:, None] * sa + (u[None, :] + self._u0[i]) * ca)
         x = np.concatenate(xs).astype(np.float32)
         y = np.concatenate(ys).astype(np.float32)
         h, w = bgr.shape[:2]
         inside = (x >= 1) & (x < w - 2) & (y >= 1) & (y < h - 2)
         lab = cv2.cvtColor(cv2.remap(bgr, x, y, cv2.INTER_LINEAR), cv2.COLOR_BGR2LAB).astype(np.float32)
         m = lab[:, :, 0] * (100.0 / 255.0) - 2.0 * (lab[:, :, 2] - 128.0)
+        lamp = m > LAMP
+        m[lamp] = LAMP_FILL
         n, nd = 6, len(SIDE_DEPTHS)
         c = np.cumsum(np.concatenate((np.zeros((m.shape[0], 1), np.float32), m), axis=1), axis=1)
         g = (c[:, 2 * n:] - 2.0 * c[:, n:-n] + c[:, :-2 * n]) / n
@@ -161,6 +177,8 @@ class StickerTracker:
                     wmax = WIDTH_PER_RING[1] * self.ring_r
                     if out[r][((uu >= b_) & (uu <= a_ + wmax)) | ((uu >= b_ - wmax) & (uu <= a_))].any():
                         continue
+                    if lamp[r][(u >= a_ - 5.0) & (u <= b_ + 5.0)].any():
+                        continue
                     ls.append(a_)
                     rs.append(b_)
             wv = mv = math.nan
@@ -171,6 +189,14 @@ class StickerTracker:
                 # sticker out for good after one bad reading while the plate was moved into place.
                 if not (WIDTH_PER_RING[0] * self.ring_r <= wv <= WIDTH_PER_RING[1] * self.ring_r):
                     wv = mv = math.nan
+            if wv == wv:
+                self._wmiss[i] = 0
+                mv += self._u0[i]                              # from the ray, not from the moving window
+                self._u0[i] += 0.3 * (mv - self._u0[i])
+            else:
+                self._wmiss[i] += 1
+                if self._wmiss[i] % 6 == 0:                    # not found: look to one side, then the other
+                    self._u0[i] = SIDE_SCAN[(self._wmiss[i] // 6) % len(SIDE_SCAN)]
             self.w[i], self.mid[i] = wv, mv
 
     def take_reference(self, frames=25):
