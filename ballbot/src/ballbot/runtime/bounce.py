@@ -147,6 +147,7 @@ DEFAULTS = {
     "lash": "model",          # how the legs' lost motion is taken out (controller.py): model | take_up | none
     "push_hold_s": 0.03,      # the plate keeps rising until this long after the predicted impact
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
+    "steer_freeze_s": 0.10,   # the tilt is held from this long before the predicted contact (the plate's delay)
 }
 
 
@@ -362,6 +363,7 @@ class Bouncer:
         self._T_before = None                      # duration of the flight that ended at the last impact
         self._z_imp = 0.0                          # ball height read at the last impact (landing level)
         self._frozen = None                        # (impact index, time): a prediction no longer revised
+        self._steer_frozen = None                  # impact index whose tilt is being held
 
     # ---- push drive ----
     def _push_predict(self, now):
@@ -462,7 +464,11 @@ class Bouncer:
             if p["dn"] is not None:
                 continue
             tk = t_k if t_k is not None else p["t_hat"]
-            if t >= max(tk + c["push_hold_s"] - c["push_dead_s"], p["up"] + c["push_min_up_s"]):
+            # The rise lasts at most half a flight, so that the plate is back down for the next one: the
+            # stroke is fixed and the bounce is left to settle at the height this plate can keep up
+            # (flights of 0.11-0.21 s at its 45-90 mm/s), where a longer rise would leave no way down.
+            t_dn = min(tk + c["push_hold_s"] - c["push_dead_s"], p["up"] + 0.5 * (self.T_pred or 1.0))
+            if t >= max(t_dn, p["up"] + c["push_min_up_s"]):
                 if commit:
                     p["dn"] = t
                 continue
@@ -848,9 +854,20 @@ class Bouncer:
                         T = self.T_pred or (2 * math.sqrt(2 * G * c["drop_height_mm"]) / G)
                         self.plan = {"idx": self.count + 1, "t": self.ramp_targets[0], "v_in": 0.5 * G * T,
                                      "kick": False, "cmd": None}
-                        nx, ny = self._steer(now)
-                        a = c["steer_smooth"]
-                        self.kick_u = (a * self.kick_u[0] + (1 - a) * nx, a * self.kick_u[1] + (1 - a) * ny)
+                        # ... until steer_freeze_s before the predicted contact: from then on the tilt is
+                        # held, so the plate meets the ball at one settled angle that arrived together with
+                        # the rise (a tilt command sent later than the servos' delay only makes the plate
+                        # turn during the contact). 2026-12-08, after the Octo-Bouncer's one move per bounce.
+                        k_next = self.count + 1
+                        if self.push and now >= self.ramp_targets[0] - c["steer_freeze_s"]:
+                            if self._steer_frozen != k_next:
+                                self._steer_frozen = k_next
+                                tilt = math.degrees(math.asin(min(math.hypot(*self.kick_u), 1.0)))
+                                self.event += f" tilt#{k_next} {tilt:.1f}deg"
+                        else:
+                            nx, ny = self._steer(now)
+                            a = c["steer_smooth"]
+                            self.kick_u = (a * self.kick_u[0] + (1 - a) * nx, a * self.kick_u[1] + (1 - a) * ny)
                         self.steer_until = now + 0.3
                     if self.steer_until is not None and now < self.steer_until:
                         ux, uy = self.kick_u
