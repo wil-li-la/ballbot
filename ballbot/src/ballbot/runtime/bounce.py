@@ -144,6 +144,7 @@ DEFAULTS = {
                               # against the command): first motion 115-135 ms after the command, half of
                               # its rise ~185 ms after it
     "push_dead_s": 0.12,      # command -> first motion
+    "lash": "model",          # how the legs' lost motion is taken out (controller.py): model | take_up | none
     "push_hold_s": 0.03,      # the plate keeps rising until this long after the predicted impact
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
 }

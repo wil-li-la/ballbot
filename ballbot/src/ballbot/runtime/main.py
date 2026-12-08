@@ -249,7 +249,9 @@ level_live = [0.0, 0.0]
 def level_servo(valid):
     """One step of the levelling loop; returns the tilt (ux, uy) it holds."""
     p = cam.plate
-    if (bouncer is not None and bouncer.state in ("WAIT", "END") and not valid
+    # (not with the lost-motion model: there the level map learned from the ball is what levels the plate,
+    # and the ring's centre at level is not the same at every height)
+    if (bouncer is not None and bouncer.state in ("WAIT", "END") and not valid and robot.lash_mode != "model"
             and p is not None and p.valid):
         ex, ey = p.cx - LEVEL_REF[0], p.cy - LEVEL_REF[1]
         if math.hypot(ex, ey) < 30.0:                   # a tilt towards image u moves the ring by +gain * u
@@ -280,9 +282,9 @@ if RUN_MODE == "heave":
                     log=lambda m: print(m, flush=True))
 if RUN_MODE == "bounce":
     bouncer = Bouncer(os.getenv("BALLBOT_BOUNCE", str(REPO_ROOT / "config" / "bounce.json")))
-    # arrive at the waiting height from below, like the calibration did at its own (see autocal.run)
-    robot.Goto_N_time_spherical(0.0, 0.0, max(bouncer._h_idle() - 0.4, 6.6))
-    time.sleep(0.5)
+    # the legs' lost motion in a known state (all legs down, then up to the waiting height), see wipe_lash
+    robot.lash_mode = {"none": None}.get(bouncer.cfg["lash"], bouncer.cfg["lash"])
+    robot.wipe_lash([heave_angle_of(bouncer._h_idle())] * 3)
     threading.Thread(target=watch_bounce, args=(bouncer,), daemon=True).start()
     cam.on_plate_only = False                                # the ball is held, dropped and flies: no fixed size
     cam.radius_gate, cam.radius_ref = (0.75, 1.35), "last"   # frame to frame: a 1.7 m/s fall grows r <15 %
@@ -566,6 +568,8 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
                          f"{(getattr(cam, 'last_radius', None) or 0) if valid else 0:.2f},{t_frame:.4f}\n")
     stream_state.update(valid=valid, theta=theta, phi=phi)
     robot.extra_offsets = bouncer.offsets() if bouncer is not None else kicker.offsets()
+    if bouncer is not None:
+        robot.lash_mode = {"none": None}.get(bouncer.cfg["lash"], bouncer.cfg["lash"])
     if heaver is not None:
         robot.lash_mode = {"none": None}.get(heaver.cfg["lash"], heaver.cfg["lash"])
     if heaver is not None and heaver.angle is not None:
