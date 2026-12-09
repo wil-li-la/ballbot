@@ -3,7 +3,34 @@
 > The current plan and spec are in [`bounce-spec.md`](bounce-spec.md) (2026-12-08 evening). This file is the
 > log of what was measured and tried.
 
-## State at the end of the 2026-12-08 session (read this first)
+## State at the end of the 2026-12-09 session (read this first)
+
+Reached: 10 or more bounces in 3 of 9 drops (8 6 10 6 9 11 9 4 10), `docs/runs/2026-12-09-bounce-down-level`.
+Running on the Pi: `scripts/demo.sh bounce`, branch `bounce-plan` at 061b1d6 (copied by scp), 6.3 V.
+
+Start-up now: put the ball on the plate -> level at 8.26 cm -> the plate goes down with the ball -> level at the
+drop height (6.9 cm) -> "READY TO RELEASE" -> pick the ball up and drop it. The plate stays down.
+
+What changed today, and what each did:
+
+| Change | Result |
+|---|---|
+| Level learned from the ball at the drop height at every start (was a fixed tilt) | Bounces per drop: median 4 -> 9. The ball no longer leaves to one side from the first contact |
+| UP sent 0.11 s before the contact (was 0.16): the plate's speed peaks ~104 ms after UP at every period (`docs/runs/2026-12-09-heave-sweep`) | The peak falls on the contact (median 0 ms). Flight time / the one before: 0.83 -> 0.85-0.88 |
+| DOWN sent 40 ms after the contact (was 20 ms before) | No clear gain |
+| Sticker feedback off; the leg-line fit from heights removed | They tilted the plate (phantom stickers) and drove the legs to 66-74 deg |
+
+Open, in order:
+1. The bounce still loses height (each flight 0.88 of the one before): the plate reaches 25-60 mm/s at the
+   contact, 85-130 are needed. Empty plate, full stroke: 95-117 mm/s at best, so no period sustains itself at
+   e 0.84. More voltage, or a contact surface with e ~0.88, would close it; software has ~10-30 % left
+   (the plate is not back down before the next UP in flights under 0.22 s).
+2. Steering: the tilt asked is 0.4 of what one flight needs, and the plate gives 0.34-0.75 of what is asked.
+   Borrowed from the Octo-Bouncer but not done: one tilt per bounce, computed when UP is sent.
+3. The level from a resting ball repeats to about +-0.8 deg.
+4. Balance and circle have not been re-run since 2026-12-08.
+
+## State at the end of the 2026-12-08 session
 
 Scope of the session: sense and plan only; act (the plate's real response) is to be measured next.
 Not achieved: 10 bounces (real attempts today: 4-5, with the old `ramp` drive). Running on the Pi:
