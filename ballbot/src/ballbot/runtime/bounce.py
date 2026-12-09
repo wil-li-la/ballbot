@@ -24,8 +24,8 @@ Four drives (bounce.json "drive"):
     way fitted as a free fall (rising frames included, so the estimate is there ~60 ms after an impact
     is seen), blended with "last impact + expected flight time" while the fit is still short, and the
     impact after that from the ratio of successive flight times learnt on this attempt. For impact k
-    the plate is told UP once, at t_k - push_lead_s, and DOWN once, when the plate should start back
-    (t_k + push_hold_s, sent push_dead_s early). Neither is taken back when the prediction moves, so
+    the plate is told UP once, at t_k - push_lead_s, and DOWN once, at t_k + push_down_s (after the
+    contact, so the plate is still driven up through it). Neither is taken back when the prediction moves, so
     the command cannot chatter (the "ramp" wave, re-decided every frame, flipped 20 times in 1.4 s on
     2026-12-08 and the plate stood still). When a flight is shorter than the lead, the push for the
     impact after the coming one is sent before the coming one has happened.
@@ -144,23 +144,23 @@ DEFAULTS = {
     "push_lead_s": 0.17,      # UP command -> the plate rising at speed. Measured 2026-12-08 from rest (ring
                               # against the command): first motion 115-135 ms after the command, half of
                               # its rise ~185 ms after it
-    "push_dead_s": 0.12,      # command -> first motion
+    "push_dead_s": 0.12,      # command -> first motion: an UP that could only be sent later than this is not sent
     "lash": "model",          # how the legs' lost motion is taken out (controller.py): model | take_up | none
-    "push_hold_s": 0.03,      # the plate keeps rising until this long after the predicted impact
+    "push_down_s": 0.04,      # the DOWN command goes out this long after the predicted contact, and at the
+                              # latest half a flight after its UP. 2026-12-09: sent 20 ms BEFORE the contact
+                              # (UP held ~90 ms) the plate peaked at 83 mm/s; the empty-plate square waves of
+                              # docs/runs/2026-12-09-heave-sweep reached 95 / 116 mm/s with UP held 120 / 150 ms
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
-    "fly_bias_u": [0.0, 0.0],  # tilt added while waiting for the drop and in flight (sin(tilt), image axes): the
-                              # plate is levelled from the ball at 8.26 cm, and is not level at the waiting
-                              # height. Measured from the ball's sideways kick at contacts (2026-12-09: the
-                              # first contact, no tilt asked, threw the ball +170..220 mm/s in y on every drop)
-    # Legs measured at every start (user, 2026-12-09: the plate tilted the moment it went down from the
-    # levelling height). After the level is learned at h_rest the plate goes down through these heights with
-    # the ball still balanced on it; at each one the servo angles that hold the ball still (= a level plate)
-    # and the plate's real height (ring) are recorded, and each leg's line (servo deg -> mm) is fitted from
-    # them (main.py cal_lines). [] = off.
-    "cal_heights": [7.9, 7.5, 7.1],
-    "cal_settle_s": 1.5,      # after arriving at a height, before recording
-    "cal_collect_s": 4.0,     # recorded time per height with the ball within cal_near_mm of the centre
-    "cal_near_mm": 15.0,
+    # The level at the waiting height, measured at every start (user, 2026-12-09: the plate tilted the moment it
+    # went down from the levelling height; a fixed tilt added there, fly_bias_u, was 1.7 deg off a few hours
+    # later: with no steering the ball got +0.9 / -1.4 deg at every contact, 43 of 48 landings on one side).
+    # After the level is learned at h_rest the plate goes down to the waiting height with the ball still
+    # balanced on it, and the tilt that holds the ball still there (down_u) is learned the same way. It is
+    # added to every command that is not the balance PID's own. The plate then stays down: the ball is
+    # picked up from the height it will be dropped on.
+    "down_level": True,
+    "down_speed_mm_s": 10.0,  # the way down with the ball on the plate
+    "down_settle_s": 1.0,     # after arriving, before the level is read
     "steer_freeze_s": 0.10,   # the tilt is held from this long before the predicted contact (the plate's delay)
 }
 
@@ -264,11 +264,14 @@ class Bouncer:
         self.level_stamp = 0                  # counts the steady windows since the level was learned
         self._level_prev = None
         self.level_u = (0.0, 0.0)             # tilt (sin, image axes) that holds a resting ball still at this height
-        self.cal_i = 0                        # legs' measurement: the next height's index (0 = h_rest)
-        self.cal_collect_i = None             # index being recorded on this frame, or None
-        self._cal_t0 = None
-        self._cal_acc = 0.0
-        self._cal_last = 0.0
+        self.down_ok = False                  # level learned at the waiting height since the start
+        self.down_u = (0.0, 0.0)              # tilt (sin, image axes) that holds a resting ball still there
+        self._down_u = deque(maxlen=30)
+        self._down_means = []                 # the steady windows' means that agree so far
+        self._down_t0 = None                  # when the plate arrived at the waiting height
+        self._h_carry = None                  # height on the way down with the ball (cm)
+        self._carry_t = 0.0
+        self._h_bal = self.cfg["h_rest"]      # height the ball was last balanced at
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
         self.steer_until = None
@@ -490,7 +493,7 @@ class Bouncer:
             # The rise lasts at most half a flight, so that the plate is back down for the next one: the
             # stroke is fixed and the bounce is left to settle at the height this plate can keep up
             # (flights of 0.11-0.21 s at its 45-90 mm/s), where a longer rise would leave no way down.
-            t_dn = min(tk + c["push_hold_s"] - c["push_dead_s"], p["up"] + 0.5 * (self.T_pred or 1.0))
+            t_dn = min(tk + c["push_down_s"], p["up"] + 0.5 * (self.T_pred or 1.0))
             if t >= max(t_dn, p["up"] + c["push_min_up_s"]):
                 if commit:
                     p["dn"] = t
@@ -605,24 +608,40 @@ class Bouncer:
             return min(c["ramp_stroke_mm"], 0.5 * c["ramp_speed_mm_s"] * (self.T_pred or 0.25))
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
-    def cal_heights(self):
-        """Heights (cm) of the legs' measurement at a start: h_rest first, then cal_heights going down."""
-        hs = list(self.cfg.get("cal_heights") or [])
-        return [self.cfg["h_rest"]] + hs if hs else []
+    def _carry_down(self, now):
+        """The height (cm) on the way from where the plate is to the waiting height, with the ball on it."""
+        lo = self._h_idle()
+        if self._h_carry is None:
+            self._h_carry, self._carry_t = self.h, now
+        step = 0.1 * self.cfg["down_speed_mm_s"] * min(max(now - self._carry_t, 0.0), 0.05)
+        self._carry_t = now
+        d = lo - self._h_carry
+        self._h_carry = lo if abs(d) <= step else self._h_carry + math.copysign(step, d)
+        return self._h_carry
 
-    def _cal_step(self, now, xm, ym):
-        """One frame of the legs' measurement at height cal_i: settle, then record (main.py reads
-        cal_collect_i) until cal_collect_s of frames with the ball near the centre are in."""
-        c = self.cfg
-        if self._cal_t0 is None:
-            self._cal_t0, self._cal_acc, self._cal_last = now, 0.0, now
-        if now - self._cal_t0 >= c["cal_settle_s"] and math.hypot(xm, ym) <= c["cal_near_mm"]:
-            self.cal_collect_i = self.cal_i
-            self._cal_acc += min(now - self._cal_last, 0.05)
-        self._cal_last = now
-        if self._cal_acc >= c["cal_collect_s"]:
-            self.cal_i += 1
-            self._cal_t0 = None
+    def _learn_down(self, now, pid_cmd, xm, ym):
+        """The level at the waiting height, as _learn_level reads it at h_rest: the balance PID's mean command
+        over three steady windows (30 frames each) that agree within 0.5 deg."""
+        if self._down_t0 is None:
+            self._down_t0 = now
+        if now - self._down_t0 < self.cfg["down_settle_s"] or math.hypot(xm, ym) > 12.0:
+            self._down_u.clear()
+            return
+        self._down_u.append(pid_cmd)
+        if len(self._down_u) < self._down_u.maxlen:
+            return
+        m = (sum(u[0] for u in self._down_u) / len(self._down_u), sum(u[1] for u in self._down_u) / len(self._down_u))
+        self._down_u.clear()
+        ms = self._down_means
+        if ms and math.hypot(m[0] - ms[-1][0], m[1] - ms[-1][1]) >= 0.009:
+            ms.clear()
+        ms.append(m)
+        if len(ms) >= 3:
+            self.down_u = (sum(v[0] for v in ms) / len(ms), sum(v[1] for v in ms) / len(ms))
+            self.down_ok = True
+            self._h_carry = None
+            print(f"[BOUNCE] level at the waiting height: tilt held {math.degrees(math.asin(min(1.0, math.hypot(*self.down_u)))):.2f} deg "
+                  f"({self.down_u[0]:+.4f}, {self.down_u[1]:+.4f}) at h={self.h:.2f}", flush=True)
 
     def _learn_level(self, pid_cmd, xm, ym):
         """The balance PID's mean command while it holds the ball near the centre is the tilt that levels
@@ -727,7 +746,6 @@ class Bouncer:
         measured from it). Both on the time.perf_counter clock."""
         c = self.cfg
         self.event = ""
-        self.cal_collect_i = None
         tm = now if t_meas is None else t_meas
         self._tm = tm
         z = self._height(r) if (valid and r) else None
@@ -737,6 +755,7 @@ class Bouncer:
             xm, ym = self._plane(x, y, z, mm_per_px, setpoint)
         lost = self.t_last_seen is None or now - self.t_last_seen > c["lost_s"]
         ux, uy = 0.0, 0.0
+        bal = False                                            # True: the command is the balance PID's own
         h = self._h_idle()
 
         if self.state == "WAIT":
@@ -745,29 +764,37 @@ class Bouncer:
             self.fired = set()
             if z is not None and z < c["impact_max_mm"]:
                 ux, uy = pid_cmd                               # ball on the plate: balance it ...
-                h = c["h_rest"]                                # ... at the balance mode's height: at the low
-                self._t_bal = now                              # waiting height no corner can go down to tilt
-                hs = self.cal_heights()
+                h = c["h_rest"]                                # ... at the balance mode's height first
+                bal = True
+                self._t_bal = now
                 if not self.level_ok:
                     if c["level_first"]:
                         self.message = f"levelling with the ball ({min(self._level_n, 3)}/3): leave it on the plate"
                     else:
                         self.message = "level OK: pick the ball up to start"
                     self._learn_level(pid_cmd, xm, ym)
-                elif self.cal_i < len(hs):
-                    h = hs[self.cal_i]
-                    self.message = f"measuring the legs with the ball ({self.cal_i + 1}/{len(hs)}): leave it on the plate"
-                    self._cal_step(now, xm, ym)
-                else:
+                elif not c["down_level"]:
                     self.message = "level OK: pick the ball up to start"
-                    if not hs:
-                        self._learn_level(pid_cmd, xm, ym)     # (with the legs measured the lines stay as fitted)
+                    self._learn_level(pid_cmd, xm, ym)
+                elif not self.down_ok:
+                    h = self._carry_down(now)
+                    if h != self._h_idle():
+                        self.message = "going down with the ball: leave it on the plate"
+                    else:
+                        self.message = f"levelling at the drop height ({min(len(self._down_means), 3)}/3): leave it on the plate"
+                        self._learn_down(now, pid_cmd, xm, ym)
+                else:
+                    h = self._h_idle()
+                    self.message = "READY TO RELEASE: pick the ball up, hold it above the plate, let go"
+                self._h_bal = h
                 self._ready_n = 0
                 if h == c["h_rest"]:
                     self._learn_rest(r)
-            elif (c["level_first"] and not self.level_ok) or (self.level_ok and self.cal_i < len(self.cal_heights())):
+            elif (c["level_first"] and not self.level_ok) or (self.level_ok and c["down_level"] and not self.down_ok):
                 self._ready_n = 0
-                self._cal_t0 = None
+                if now - getattr(self, "_t_bal", -1e9) >= 0.5:  # really taken off (not a frame without the ball)
+                    self._h_carry = self._down_t0 = None
+                    self._down_means.clear()
                 self.message = "put the ball on the plate first: it levels the plate"
             elif z is not None and c["hand_z_mm"][0] <= z <= c["hand_z_mm"][1]:
                 # the ball held in the fingertips (~15 cm up): a circle of that size, seen steadily
@@ -784,7 +811,7 @@ class Bouncer:
             if not (z is not None and z < c["impact_max_mm"]):
                 self._rest_r.clear()
                 if now - getattr(self, "_t_bal", -1e9) < 0.5 and self.state == "WAIT":
-                    h = c["h_rest"]                            # the ball hidden for a moment: stay up
+                    h = self._h_bal                            # the ball hidden for a moment: stay there
         elif self.state == "READY":
             # Waiting for a falling ball: a track whose image radius keeps growing (coming closer).
             if self.sine:
@@ -965,19 +992,19 @@ class Bouncer:
         elif self.state == "END":
             if z is not None and z < c["impact_max_mm"]:
                 ux, uy = pid_cmd
-                h = c["h_rest"]
+                bal = True
+                h = self._h_bal = self._h_idle() if self.down_ok else c["h_rest"]
             if now - self.t_state > c["end_s"]:
                 self._set("WAIT", now)
                 self._ready_n = 0
 
         if self.state in ("READY", "FLIGHT"):
             ux, uy = ux + self.level_u[0], uy + self.level_u[1]
-        # fly_bias_u belongs to the low heights, whatever the state: added only in READY / FLIGHT (first
-        # version, 2026-12-09) it jumped two corners 4-6 mm every time the held ball was found or lost
-        # (WAIT <-> READY, 9 times in 134 s), a kick just before the drop.
-        if h != c["h_rest"]:
-            fb = c.get("fly_bias_u") or (0.0, 0.0)
-            ux, uy = ux + fb[0], uy + fb[1]
+        # the level at the waiting height: on every command that is not the balance PID's own (the PID holds
+        # that level itself), whatever the state. (A tilt added only in READY / FLIGHT jumped two corners
+        # 4-6 mm every time the held ball was found or lost, 2026-12-09.)
+        if not bal:
+            ux, uy = ux + self.down_u[0], uy + self.down_u[1]
         self.h = h
         self._log(now, valid, x, y, r, z, ux, uy)
         return ux, uy, h
