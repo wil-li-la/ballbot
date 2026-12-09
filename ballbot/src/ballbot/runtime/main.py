@@ -522,6 +522,8 @@ DRIVE_START_LEVEL_S = 6.0    # bounce: the first seconds level at HEAVE_H0, feed
 DRIVE_SLOW_MM = 1.0          # feedback only while no corner was asked to move more than this in ...
 DRIVE_SLOW_S = 0.3           # ... the last DRIVE_SLOW_S
 DRIVE_CORR_MAX = 25.0        # deg
+DRIVE_FB_RUN = 8             # sticker readings in a row (one per 3 frames, ~0.45 s) ...
+DRIVE_FB_SPREAD_MM = 2.0      # ... that agree this well before a leg is corrected from them
 _drv = {"corr": [0.0, 0.0, 0.0], "t": None, "cmd": None, "hist": deque(), "log": None, "n": -1, "t0": None,
         "clamp_said": 0.0}
 
@@ -584,9 +586,19 @@ def drive_pose(now, theta, phi, h):
         if _stk.get("upd", 0) != _drv["n"]:                # a new reading of the stickers
             dts = 0.0 if _drv["t0"] is None else min(now - _drv["t0"], 0.2)
             _drv["n"], _drv["t0"] = _stk.get("upd", 0), now
-            if slow and bool(drive_cfg("drive_feedback", True)):
+            # A reading counts only as part of a steady run: the reader also reports things that are not a
+            # sticker (2026-12-09, no stickers on the plate: "sticker 1" seen in 3 % of frames jumped
+            # -17 .. +11 mm inside a second after a drop and wound leg 1's correction to 11 deg, where it
+            # stayed, the plate tilted for every later drop).
+            runs = _drv.setdefault("runs", [deque(maxlen=DRIVE_FB_RUN) for _ in range(3)])
+            for i in range(3):
+                runs[i].append(rise[i]) if rise[i] == rise[i] else runs[i].clear()
+            steady = [len(r) == DRIVE_FB_RUN and max(r) - min(r) < DRIVE_FB_SPREAD_MM for r in runs]
+            if not bool(drive_cfg("drive_feedback", True)):
+                _drv["corr"] = [0.0, 0.0, 0.0]             # switched off = its correction is gone too
+            elif slow:
                 for i in range(3):
-                    if rise[i] == rise[i]:                 # a sticker not seen leaves its leg alone
+                    if steady[i]:                          # a sticker not (steadily) seen leaves its leg alone
                         g = float(drive_cfg("servo_gain", 2.0)) * min(LEG_MODEL_MM_PER_DEG / abs(leg_map.line[i][1]), 4.0)
                         c = _drv["corr"][i] - g * (cmd[i] - rise[i]) * dts
                         _drv["corr"][i] = min(max(c, -DRIVE_CORR_MAX), DRIVE_CORR_MAX)

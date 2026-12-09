@@ -68,5 +68,5 @@
     1.0
   ],
   "drive_v_max_mm_s": 0.0,
-  "drive_feedback": true
+  "drive_feedback": false
 }
