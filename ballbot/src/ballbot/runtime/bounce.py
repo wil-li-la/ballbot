@@ -24,8 +24,9 @@ Four drives (bounce.json "drive"):
     way fitted as a free fall (rising frames included, so the estimate is there ~60 ms after an impact
     is seen), blended with "last impact + expected flight time" while the fit is still short, and the
     impact after that from the ratio of successive flight times learnt on this attempt. For impact k
-    the plate is told UP once, at t_k - push_lead_s, and DOWN once, at t_k + push_down_s (after the
-    contact, so the plate is still driven up through it). Neither is taken back when the prediction moves, so
+    the plate is told UP once, at t_k - push_lead_s, and DOWN once, at t_k + push_down_s (negative =
+    before the contact: the plate answers ~80 ms late, so it is still rising at the contact and is back
+    down sooner for the next push). Neither is taken back when the prediction moves, so
     the command cannot chatter (the "ramp" wave, re-decided every frame, flipped 20 times in 1.4 s on
     2026-12-08 and the plate stood still). When a flight is shorter than the lead, the push for the
     impact after the coming one is sent before the coming one has happened.
@@ -146,10 +147,13 @@ DEFAULTS = {
                               # its rise ~185 ms after it
     "push_dead_s": 0.12,      # command -> first motion: an UP that could only be sent later than this is not sent
     "lash": "model",          # how the legs' lost motion is taken out (controller.py): model | take_up | none
-    "push_down_s": 0.04,      # the DOWN command goes out this long after the predicted contact, and at the
-                              # latest half a flight after its UP. 2026-12-09: sent 20 ms BEFORE the contact
-                              # (UP held ~90 ms) the plate peaked at 83 mm/s; the empty-plate square waves of
-                              # docs/runs/2026-12-09-heave-sweep reached 95 / 116 mm/s with UP held 120 / 150 ms
+    "push_down_s": -0.03,     # the DOWN command, relative to the predicted contact (negative = before it), and at
+                              # the latest half a flight after its UP; never sooner than push_min_up_s after UP.
+                              # 2026-12-09, flights of 0.22-0.4 s, flight time / the one before:
+                              #   +0.04 (UP held ~140 ms): 0.85-0.88, plate 45-56 mm/s at the contact, and still
+                              #         3-5 mm up when the next UP went out
+                              #   -0.03 (UP held ~92 ms):  0.93-0.95, plate 64-75 mm/s (other room, other level)
+                              # (docs/runs/2026-12-09-bounce-down-level, 2026-12-09-bounce-new-room)
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
     # The level at the waiting height, measured at every start (user, 2026-12-09: the plate tilted the moment it
     # went down from the levelling height; a fixed tilt added there, fly_bias_u, was 1.7 deg off a few hours

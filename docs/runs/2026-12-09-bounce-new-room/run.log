@@ -1,0 +1,208 @@
+[0:09:48.397195653] [2358]  INFO Camera camera_manager.cpp:340 libcamera v0.8.0+rpt20261104
+[0:09:48.418357357] [2388]  WARN CameraSensorProperties camera_sensor_properties.cpp:626 No static properties available for 'imx708_wide'
+[0:09:48.418402357] [2388]  WARN CameraSensorProperties camera_sensor_properties.cpp:628 Please consider updating the camera sensor properties database
+[0:09:48.418473839] [2388]  INFO RPI pipeline_base.cpp:1144 Using configuration file '/usr/share/libcamera/pipeline/rpi/vc4/rpi_apps.yaml'
+[0:09:48.447818099] [2388]  INFO IPAProxy ipa_proxy.cpp:184 Using tuning file /usr/share/libcamera/ipa/rpi/vc4/imx708_wide.json
+[0:09:48.454371460] [2388]  WARN CameraSensor camera_sensor_legacy.cpp:518 'imx708_wide': No sensor delays found in static properties. Assuming unverified defaults.
+[0:09:48.454971872] [2388]  INFO Camera camera_manager.cpp:223 Adding camera '/base/soc/i2c0mux/i2c@1/imx708@1a' for pipeline handler rpi/vc4
+[0:09:48.454992020] [2388]  INFO RPI vc4.cpp:445 Registered camera /base/soc/i2c0mux/i2c@1/imx708@1a to Unicam device /dev/media2 and ISP device /dev/media1
+[0:09:48.462821056] [2358]  INFO Camera camera.cpp:1216 configuring streams: (0) 768x432-RGB888/sRGB (1) 2304x1296-SGBRG10_CSI2P/RAW
+[0:09:48.463257189] [2388]  INFO RPI vc4.cpp:620 Sensor: /base/soc/i2c0mux/i2c@1/imx708@1a - Selected sensor format: 2304x1296-SGBRG10_1X10/RAW - Selected unicam format: 2304x1296-pGAA/RAW
+[SERVO] PWM 50 Hz
+RobotController ready. HW=ON Calibration=/home/xiangen/ballbot/ballbot/config/calibration.json
+[CAL] neutrals: s1=36.0 s2=36.0 s3=36.0
+Servos armed (no motion)
+[PID] kp=0.04823 ki=0.002 kd=0.01523 alpha=0.65 beta=0.3
+[PID] predictor gain 1.0 plant accel 1800 mm/s^2
+[PID] latency compensation 180 ms
+[AUTOCAL] measuring the plate ring (keep the plate empty, ~6 s)
+[AUTOCAL] exposure locked: 16380 us, gain 1.12 (digital was 1.00), colour gains [2.21, 1.88], lux 446.1391296386719
+[AUTOCAL] empty-plate view kept (noise 0.6 grey, a pixel changed = 8 grey)
+[SERVO] pulses read back as commanded at 50.0 Hz
+[AUTOCAL] applied ['setpoint', 'mm_per_px', 'rotation_deg']; using {'center_px': [126, 74], 'mm_per_px': 0.6943, 'rotation_deg': 270.6, 'latency_s': 0.18}
+[AUTOCAL]   rest_jitter_px = 0.23
+[AUTOCAL]   rotation_spread_deg = 6.7
+[AUTOCAL]   ring_px_per_unit_tilt = 181.7
+[AUTOCAL]   latency_fit_unexplained = 0.042
+[LEVEL] live levelling holds the ring centre at (126.41, 74.13)
+[TRAJ] config {'mode': 'center', 'diameter_mm': 100.0, 'measure': 'edge', 'period_s': 4.0, 'laps': 10, 'direction': 1, 'ramp_s': 3.0, 'ff_gain': 0.6, 'settle_mm': 12.0, 'settle_speed_mm_s': 40.0, 'settle_s': 1.0, 'countdown_s': 3.0, 'lost_abort_s': 0.6, 'adapt': 0.4, 'max_radius_mm': 55.0, 'edge_margin_mm': 5.0, 'min_outside': 0.9, 'max_tries_factor': 2.0}
+[BOUNCE] {'drive': 'push', 'ramp_h_lo': 6.9, 'ramp_stroke_mm': 21.0, 'ramp_lag_s': 0.1, 'ramp_speed_mm_s': 70.0, 'release_dz_mm': 30.0, 'ramp_period_s': 0.25, 'e_plain': 0.75, 'steer_smooth': 0.5, 'ramp_adapt': 0.5, 'sine_h_mid': 9.0, 'sine_a_mm': 8.0, 'sine_f_hz': 5.0, 'sine_lag_deg': 140.0, 'sine_impact_phase_deg': 30.0, 'sine_gain': 0.51, 'sine_pll_gain': 0.0, 'lift_margin_mm': 9.0, 'h_rest': 8.26, 'h_base': 6.8, 'h_top': 9.5, 'lead_s': 0.23, 'up_s': 0.15, 'e': 0.84, 'u_kick_mm_s': 300.0, 'target_apex_mm': 120.0, 'D_mm': 93.0, 'r_rest_px': 23.1, 'optical_center_px': [133.5, 75.0], 'level_first': True, 'ready_frames': 3, 'hand_z_mm': [40.0, 250.0], 'ready_min_mm': 30.0, 'drop_v_mm_s': 400.0, 'drop_dz_mm': 40.0, 'min_impact_v_mm_s': 300.0, 'drop_height_mm': 150.0, 'impact_rise_mm': 9.0, 'impact_max_mm': 38.0, 'min_flight_s': 0.08, 'late_ok_s': 0.06, 'tilt_k': 0.8, 'tilt_max_deg': 10.0, 'lost_s': 0.4, 'rest_s': 0.6, 'end_s': 2.0, 'base_level': [0.0, 0.0, 0.0], 'push_lead_s': 0.11, 'push_dead_s': 0.05, 'lash': 'none', 'push_down_s': -0.03, 'push_min_up_s': 0.08, 'down_level': True, 'down_speed_mm_s': 10.0, 'down_settle_s': 1.0, 'steer_freeze_s': 0.1, 'drive_layer': 'map', 'drive_tilt_gain': [1.0, 1.0, 1.0], 'drive_v_max_mm_s': 0.0, 'drive_feedback': False}
+[MODE] bounce
+[KICK] {'enabled': False, 'h_rest': 8.26, 'h_base': 6.8, 'h_top': 10.0, 'up_s': 0.3, 'ready_mm': 10.0, 'ready_mm_s': 30.0, 'hold_s': 3.0, 'first_base_s': 10.0, 'lower_cm_s': 0.5, 'lost_s': 0.5, 'level_tau_s': 4.0, 'base_level': [0.0, 0.0, 0.0]}
+[LEVEL] 0 heights from level_map.json
+[LEVEL] level ring centre (129.5, 80.7) measured with the ball 2026-12-08 15:45: plate came to rest 7.3 px from it, start tilt 2.3 deg, setpoint moved there
+[STREAM] preview at http://0.0.0.0:8000
+============================================================
+[INFO] Robot running. Keys: q=quit  t=master  h=help  o=overlay
+[INFO] When master ON: c=camera  m=mask  r=controller  p=pid
+============================================================
+[LAT] n=240 (48/s) cam 51fps exp 16353us  expo->got 42/47  got->start 0/2  detect 8/14  control 4/8  expo->servo 58/64
+[LAT] n=263 (53/s) cam 52fps exp 16353us  expo->got 42/47  got->start 0/2  detect 8/13  control 4/8  expo->servo 58/63
+[LAT] n=266 (53/s) cam 52fps exp 16353us  expo->got 42/47  got->start 0/3  detect 8/13  control 5/9  expo->servo 58/63
+[LAT] n=255 (51/s) cam 49fps exp 16353us  expo->got 43/48  got->start 0/2  detect 8/14  control 5/9  expo->servo 58/63
+[DRIVE] pose h=8.26 tilt=11.6 asks corners outside the map's -14.0..+7.5 mm: clamped
+[BOUNCE] r_rest 23.10 -> 27.06 px (ball resting at h=8.26)
+[LAT] n=247 (49/s) cam 48fps exp 16353us  expo->got 41/48  got->start 0/1  detect 8/13  control 5/9  expo->servo 58/64
+[LAT] n=244 (49/s) cam 48fps exp 16353us  expo->got 43/49  got->start 0/2  detect 9/12  control 4/10  expo->servo 60/65
+[BOUNCE] level from the resting ball: tilt held 0.41 deg (+0.0006, +0.0072) at h=8.26
+[DRIVE] level from the resting ball: lines' angle at 0 mm [28.6, 43.5, 36.2] -> [31.6, 41.5, 36.2] deg
+[LAT] n=245 (49/s) cam 48fps exp 16353us  expo->got 42/49  got->start 0/2  detect 9/13  control 4/10  expo->servo 60/65
+[BOUNCE] level at the waiting height: tilt held 1.27 deg (-0.0139, -0.0172) at h=6.90
+[LAT] n=234 (47/s) cam 47fps exp 16353us  expo->got 43/51  got->start 0/3  detect 9/14  control 4/10  expo->servo 60/68
+[LAT] n=226 (45/s) cam 44fps exp 16353us  expo->got 44/49  got->start 0/1  detect 8/13  control 5/9  expo->servo 59/63
+[LAT] n=245 (49/s) cam 49fps exp 16353us  expo->got 43/49  got->start 0/1  detect 9/14  control 4/9  expo->servo 59/65
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> WAIT  bounces=0
+[BOUNCE] WAIT -> READY  bounces=0
+[LAT] n=235 (47/s) cam 46fps exp 16353us  expo->got 43/49  got->start 0/2  detect 8/14  control 4/10  expo->servo 59/65
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=2100 kicked=0 lift=230 g_fit=13039 T=0.405 rho=0.84 next=0.340
+[BOUNCE] #2 impact v_in=1722 kicked=0 lift=141 g_fit=9149 T=0.339 rho=0.84 next=0.285 push: up 105 ms before, predicted +8 ms off
+[BOUNCE] #3 impact v_in=1649 kicked=0 lift=128 g_fit=10725 T=0.321 rho=0.89 next=0.287 push: up 103 ms before, predicted +8 ms off
+[BOUNCE] #4 impact v_in=1660 kicked=0 lift=111 g_fit=8505 T=0.321 rho=0.95 next=0.304 push: up 104 ms before, predicted -8 ms off
+[BOUNCE] #5 impact v_in=1553 kicked=0 lift=108 g_fit=10513 T=0.286 rho=0.92 next=0.262 push: up 106 ms before, predicted -0 ms off
+[BOUNCE] #6 impact v_in=1376 kicked=0 lift=87 g_fit=11334 T=0.268 rho=0.93 next=0.248 push: up 110 ms before, predicted +6 ms off
+[BOUNCE] #7 impact v_in=1426 kicked=0 lift=83 g_fit=10876 T=0.268 rho=0.96 next=0.258 push: up 90 ms before, predicted +1 ms off
+[BOUNCE] #8 impact v_in=1371 kicked=0 lift=76 g_fit=10856 T=0.250 rho=0.95 next=0.237 push: up 107 ms before, predicted +6 ms off
+[BOUNCE] #9 impact v_in=1025 kicked=0 lift=56 g_fit=10977 T=0.214 rho=0.90 next=0.193 push: up 87 ms before, predicted +22 ms off
+[BOUNCE] #10 impact v_in=1137 kicked=0 lift=67 g_fit=11241 T=0.250 rho=1.03 next=0.259 push: up 144 ms before, predicted -57 ms off
+[BOUNCE] #11 impact v_in=1213 kicked=0 lift=44 g_fit=10425 T=0.232 rho=0.98 next=0.228 push: up 105 ms before, predicted +11 ms off
+[LAT] n=235 (47/s) cam 48fps exp 16353us  expo->got 42/49  got->start 0/2  detect 8/13  control 4/10  expo->servo 60/65
+[BOUNCE] #12 impact v_in=1012 kicked=0 lift=33 g_fit=8943 T=0.179 rho=0.88 next=0.156 push: up 55 ms before, predicted +22 ms off
+[BOUNCE] #13 impact v_in=1027 kicked=0 lift=19 g_fit=-450 T=0.375 rho=1.15 next=0.431 push: up 353 ms before, predicted -248 ms off
+[BOUNCE] FLIGHT -> END  bounces=13
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790728.npz (400)
+[BOUNCE] END -> WAIT  bounces=13
+[LAT] n=248 (49/s) cam 53fps exp 16353us  expo->got 42/49  got->start 0/3  detect 8/13  control 4/10  expo->servo 59/65
+[LAT] n=256 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/2  detect 8/13  control 4/9  expo->servo 57/64
+[LAT] n=252 (50/s) cam 48fps exp 16353us  expo->got 42/48  got->start 0/4  detect 8/16  control 4/9  expo->servo 59/67
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> WAIT  bounces=0
+[BOUNCE] WAIT -> READY  bounces=0
+[LAT] n=251 (50/s) cam 50fps exp 16353us  expo->got 42/48  got->start 0/4  detect 8/15  control 4/10  expo->servo 59/66
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=2111 kicked=0 lift=85 g_fit=14446 T=0.400 rho=0.84 next=0.336
+[BOUNCE] #2 impact v_in=1609 kicked=0 lift=129 g_fit=11526 T=0.303 rho=0.80 next=0.243 push: up 85 ms before, predicted +25 ms off
+[BOUNCE] #3 impact v_in=1313 kicked=0 lift=93 g_fit=13106 T=0.268 rho=0.84 next=0.225 push: up 86 ms before, predicted +27 ms off
+[BOUNCE] #4 impact v_in=1374 kicked=0 lift=72 g_fit=10675 T=0.268 rho=0.92 next=0.246 push: up 93 ms before, predicted +6 ms off
+[BOUNCE] #5 impact v_in=1253 kicked=0 lift=75 g_fit=10984 T=0.232 rho=0.89 next=0.207 push: up 90 ms before, predicted -1 ms off
+[BOUNCE] #6 impact v_in=1195 kicked=0 lift=63 g_fit=10143 T=0.232 rho=0.95 next=0.220 push: up 133 ms before, predicted -25 ms off
+[BOUNCE] #7 impact v_in=1045 kicked=0 lift=51 g_fit=10871 T=0.196 rho=0.90 next=0.176 push: up 92 ms before, predicted +23 ms off
+[BOUNCE] #8 impact v_in=979 kicked=0 lift=46 g_fit=12145 T=0.196 rho=0.95 next=0.186 push: up 122 ms before, predicted -20 ms off
+[BOUNCE] #9 impact v_in=764 kicked=0 lift=35 g_fit=12121 T=0.161 rho=0.88 next=0.142 push: up 85 ms before, predicted +26 ms off
+[BOUNCE] #10 impact v_in=751 kicked=0 lift=34 g_fit=11451 T=0.161 rho=0.94 next=0.151 push: up 84 ms before, predicted +13 ms off
+[BOUNCE] #11 impact v_in=1081 kicked=0 lift=26 g_fit=-3050 T=0.268 rho=1.15 next=0.308 push: up 233 ms before, predicted -130 ms off
+[BOUNCE] FLIGHT -> END  bounces=11
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790751.npz (400)
+[LAT] n=222 (44/s) cam 43fps exp 16353us  expo->got 43/52  got->start 0/2  detect 9/14  control 4/11  expo->servo 61/69
+[BOUNCE] END -> WAIT  bounces=11
+[LAT] n=256 (51/s) cam 52fps exp 16353us  expo->got 42/47  got->start 0/2  detect 8/13  control 4/10  expo->servo 58/63
+[LAT] n=258 (51/s) cam 51fps exp 16353us  expo->got 42/47  got->start 0/3  detect 8/13  control 4/9  expo->servo 58/64
+[LAT] n=254 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/13  control 4/9  expo->servo 58/64
+[LAT] n=256 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/2  detect 8/13  control 4/9  expo->servo 58/64
+[LAT] n=254 (51/s) cam 51fps exp 16353us  expo->got 42/47  got->start 0/1  detect 8/13  control 5/9  expo->servo 58/63
+[LAT] n=256 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/13  control 5/9  expo->servo 58/64
+[LAT] n=251 (50/s) cam 51fps exp 16353us  expo->got 43/48  got->start 0/2  detect 8/13  control 4/9  expo->servo 58/64
+[LAT] n=259 (51/s) cam 54fps exp 16353us  expo->got 42/47  got->start 0/3  detect 8/13  control 5/9  expo->servo 58/64
+[LAT] n=244 (49/s) cam 48fps exp 16353us  expo->got 43/49  got->start 0/3  detect 8/15  control 4/9  expo->servo 60/65
+[LAT] n=252 (50/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/15  control 4/9  expo->servo 59/66
+[LAT] n=257 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/13  control 4/9  expo->servo 58/64
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> WAIT  bounces=0
+[LAT] n=247 (49/s) cam 49fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/14  control 4/10  expo->servo 58/65
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=1716 kicked=0 lift=55 T=0.181 rho=0.84 next=0.152
+[BOUNCE] FLIGHT -> END  bounces=1
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790816.npz (400)
+[LAT] n=238 (47/s) cam 49fps exp 16353us  expo->got 43/50  got->start 0/4  detect 9/16  control 4/10  expo->servo 61/69
+[BOUNCE] END -> WAIT  bounces=1
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=1716 kicked=0 lift=49 T=0.181 rho=0.84 next=0.152
+[BOUNCE] #2 impact v_in=2373 kicked=0 lift=239 g_fit=11341 T=0.464 rho=1.15 next=0.450 push: up 393 ms before, predicted -312 ms off
+[BOUNCE] #3 impact v_in=1362 kicked=0 lift=94 g_fit=11604 T=0.268 rho=0.86 next=0.231 push: up 94 ms before, predicted +7 ms off
+[BOUNCE] #4 impact v_in=882 kicked=0 lift=41 g_fit=10347 T=0.196 rho=0.80 next=0.157 push: up 80 ms before, predicted +30 ms off
+[BOUNCE] #5 impact v_in=999 kicked=0 lift=41 g_fit=10737 T=0.214 rho=0.94 next=0.202 push: up 124 ms before, predicted -10 ms off
+[BOUNCE] #6 impact v_in=845 kicked=0 lift=31 g_fit=9825 T=0.161 rho=0.85 next=0.136 push: up 122 ms before, predicted -17 ms off
+[BOUNCE] #7 impact v_in=659 kicked=0 lift=17 g_fit=9389 T=0.143 rho=0.87 next=0.124 push: up 120 ms before, predicted -13 ms off
+[BOUNCE] FLIGHT -> END  bounces=7
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790820.npz (188)
+[BOUNCE] END -> WAIT  bounces=7
+[LAT] n=237 (47/s) cam 48fps exp 16353us  expo->got 42/50  got->start 0/3  detect 8/13  control 4/11  expo->servo 59/66
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=1792 kicked=0 lift=69 g_fit=12273 T=0.365 rho=0.84 next=0.307
+[BOUNCE] #2 impact v_in=1619 kicked=0 lift=114 g_fit=11584 T=0.321 rho=0.86 next=0.276 push: up 116 ms before, predicted +1 ms off
+[BOUNCE] #3 impact v_in=1475 kicked=0 lift=92 g_fit=11944 T=0.268 rho=0.85 next=0.227 push: up 98 ms before, predicted -1 ms off
+[BOUNCE] #4 impact v_in=1439 kicked=0 lift=96 g_fit=11424 T=0.268 rho=0.92 next=0.247 push: up 105 ms before, predicted +11 ms off
+[BOUNCE] #5 impact v_in=1016 kicked=0 lift=54 g_fit=10660 T=0.214 rho=0.86 next=0.185 push: up 78 ms before, predicted +21 ms off
+[BOUNCE] #6 impact v_in=996 kicked=0 lift=50 g_fit=10665 T=0.214 rho=0.93 next=0.199 push: up 130 ms before, predicted -30 ms off
+[BOUNCE] #7 impact v_in=900 kicked=0 lift=39 g_fit=10956 T=0.178 rho=0.88 next=0.157 push: up 98 ms before, predicted +21 ms off
+[BOUNCE] #8 impact v_in=862 kicked=0 lift=33 g_fit=11297 T=0.161 rho=0.89 next=0.143 push: up 111 ms before, predicted +6 ms off
+[BOUNCE] #9 impact v_in=697 kicked=0 lift=21 g_fit=12872 T=0.125 rho=0.83 next=0.104 push: up 99 ms before, predicted +12 ms off
+[LAT] n=241 (48/s) cam 48fps exp 16353us  expo->got 42/49  got->start 0/2  detect 8/14  control 4/10  expo->servo 60/65
+[BOUNCE] #10 impact v_in=540 kicked=0 lift=18 T=0.107 rho=0.85 next=0.091 push: up 83 ms before, predicted +22 ms off
+[BOUNCE] #11 impact v_in=999 kicked=0 lift=18 g_fit=2237 T=0.178 rho=1.15 next=0.205 push: up 191 ms before, predicted -94 ms off
+[BOUNCE] FLIGHT -> END  bounces=11
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790828.npz (395)
+[BOUNCE] END -> WAIT  bounces=11
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=2268 kicked=0 lift=73 g_fit=11162 T=0.400 rho=0.84 next=0.336
+[BOUNCE] #2 impact v_in=1812 kicked=0 lift=150 g_fit=10038 T=0.357 rho=0.87 next=0.309 push: up 108 ms before, predicted +0 ms off
+[BOUNCE] #3 impact v_in=1558 kicked=0 lift=113 g_fit=10287 T=0.303 rho=0.86 next=0.260 push: up 106 ms before, predicted +7 ms off
+[BOUNCE] #4 impact v_in=1701 kicked=0 lift=93 g_fit=9507 T=0.321 rho=0.96 next=0.308 push: up 134 ms before, predicted -21 ms off
+[BOUNCE] #5 impact v_in=1227 kicked=0 lift=66 g_fit=10153 T=0.214 rho=0.81 next=0.174 push: up 66 ms before, predicted +1 ms off
+[BOUNCE] #6 impact v_in=1023 kicked=0 lift=43 g_fit=10082 T=0.196 rho=0.86 next=0.170 push: up 141 ms before, predicted -42 ms off
+[BOUNCE] #7 impact v_in=826 kicked=0 lift=34 g_fit=12275 T=0.161 rho=0.84 next=0.135 push: up 114 ms before, predicted -9 ms off
+[BOUNCE] #8 impact v_in=593 kicked=0 lift=27 g_fit=19247 T=0.125 rho=0.81 next=0.101 push: up 93 ms before, predicted +16 ms off
+[LAT] n=228 (45/s) cam 46fps exp 16353us  expo->got 42/50  got->start 0/2  detect 8/13  control 4/10  expo->servo 60/67
+[BOUNCE] #9 impact v_in=862 kicked=0 lift=18 g_fit=-3445 T=0.196 rho=1.15 next=0.226 push: up 164 ms before, predicted -60 ms off
+[BOUNCE] #10 impact v_in=733 kicked=0 lift=36 g_fit=-4341 T=0.178 rho=1.03 next=0.184 push: up 250 ms before, predicted -189 ms off
+[BOUNCE] FLIGHT -> END  bounces=10
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790833.npz (228)
+[BOUNCE] END -> WAIT  bounces=10
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=2348 kicked=0 lift=138 g_fit=11009 T=0.457 rho=0.84 next=0.384
+[BOUNCE] #2 impact v_in=1937 kicked=0 lift=169 g_fit=11429 T=0.375 rho=0.83 next=0.311 push: up 87 ms before, predicted +12 ms off
+[BOUNCE] #3 impact v_in=1823 kicked=0 lift=142 g_fit=11816 T=0.339 rho=0.87 next=0.294 push: up 116 ms before, predicted -9 ms off
+[BOUNCE] #4 impact v_in=1277 kicked=0 lift=83 g_fit=9891 T=0.250 rho=0.80 next=0.200 push: up 82 ms before, predicted +19 ms off
+[BOUNCE] #5 impact v_in=1482 kicked=0 lift=78 g_fit=10371 T=0.286 rho=0.97 next=0.278 push: up 182 ms before, predicted -85 ms off
+[LAT] n=237 (47/s) cam 49fps exp 16353us  expo->got 43/50  got->start 0/3  detect 9/15  control 4/10  expo->servo 60/68
+[BOUNCE] #6 impact v_in=869 kicked=0 lift=41 g_fit=11411 T=0.161 rho=0.77 next=0.123 push: up 39 ms before, predicted +64 ms off
+[BOUNCE] #7 impact v_in=652 kicked=0 lift=22 g_fit=11899 T=0.143 rho=0.83 next=0.118 push: up 115 ms before, predicted +3 ms off
+[BOUNCE] #8 impact v_in=1138 kicked=0 lift=30 g_fit=-601 T=0.464 rho=1.15 next=0.450 push: up 497 ms before, predicted -383 ms off
+[BOUNCE] FLIGHT -> END  bounces=8
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790839.npz (254)
+[BOUNCE] END -> WAIT  bounces=8
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=1895 kicked=0 lift=130 g_fit=10009 T=0.386 rho=0.84 next=0.324
+[BOUNCE] #2 impact v_in=1617 kicked=0 lift=110 g_fit=8953 T=0.321 rho=0.84 next=0.269 push: up 114 ms before, predicted -5 ms off
+[BOUNCE] #3 impact v_in=1158 kicked=0 lift=98 g_fit=9404 T=0.232 rho=0.78 next=0.181 push: up 86 ms before, predicted +17 ms off
+[BOUNCE] FLIGHT -> END  bounces=3
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790842.npz (158)
+[LAT] n=229 (46/s) cam 47fps exp 16353us  expo->got 43/50  got->start 0/2  detect 9/13  control 4/11  expo->servo 60/67
+[BOUNCE] END -> WAIT  bounces=3
+[BOUNCE] WAIT -> READY  bounces=0
+[BOUNCE] READY -> FLIGHT  bounces=0
+[BOUNCE] #1 impact v_in=2063 kicked=0 lift=251 g_fit=15449 T=0.421 rho=0.84 next=0.353
+[BOUNCE] #2 impact v_in=1859 kicked=0 lift=173 g_fit=11023 T=0.375 rho=0.87 next=0.324 push: up 107 ms before, predicted +11 ms off
+[LAT] n=240 (48/s) cam 47fps exp 16353us  expo->got 42/50  got->start 0/1  detect 8/12  control 4/10  expo->servo 59/65
+[BOUNCE] #3 impact v_in=1708 kicked=0 lift=141 g_fit=11424 T=0.339 rho=0.89 next=0.300 push: up 91 ms before, predicted +4 ms off
+[BOUNCE] #4 impact v_in=1407 kicked=0 lift=103 g_fit=10458 T=0.286 rho=0.86 next=0.247 push: up 83 ms before, predicted +14 ms off
+[BOUNCE] #5 impact v_in=1304 kicked=0 lift=88 g_fit=10830 T=0.268 rho=0.90 next=0.241 push: up 97 ms before, predicted +19 ms off
+[BOUNCE] #6 impact v_in=1090 kicked=0 lift=63 g_fit=10729 T=0.232 rho=0.88 next=0.205 push: up 86 ms before, predicted +11 ms off
+[BOUNCE] #7 impact v_in=990 kicked=0 lift=55 g_fit=10910 T=0.214 rho=0.90 next=0.193 push: up 112 ms before, predicted -9 ms off
+[BOUNCE] #8 impact v_in=962 kicked=0 lift=45 g_fit=12480 T=0.196 rho=0.91 next=0.179 push: up 96 ms before, predicted -3 ms off
+[BOUNCE] #9 impact v_in=1221 kicked=0 lift=34 g_fit=-4106 T=0.286 rho=1.15 next=0.328 push: up 217 ms before, predicted -119 ms off
+[BOUNCE] #10 impact v_in=1102 kicked=0 lift=32 g_fit=699 T=0.500 rho=1.15 next=0.450 push: up 570 ms before, predicted -455 ms off
+[BOUNCE] FLIGHT -> END  bounces=10
+[BOUNCE] frames -> /home/xiangen/ballbot-frames/bounce_frames_1796790850.npz (380)
+[BOUNCE] END -> WAIT  bounces=10
+[LAT] n=229 (46/s) cam 46fps exp 16353us  expo->got 42/51  got->start 0/2  detect 9/13  control 4/11  expo->servo 60/66
+[LAT] n=258 (51/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/2  detect 8/13  control 4/9  expo->servo 58/64
+[LAT] n=261 (52/s) cam 52fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/13  control 5/9  expo->servo 58/64
+[LAT] n=248 (50/s) cam 51fps exp 16353us  expo->got 42/48  got->start 0/3  detect 8/14  control 4/10  expo->servo 59/66
