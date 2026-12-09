@@ -148,6 +148,10 @@ DEFAULTS = {
     "lash": "model",          # how the legs' lost motion is taken out (controller.py): model | take_up | none
     "push_hold_s": 0.03,      # the plate keeps rising until this long after the predicted impact
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
+    "fly_bias_u": [0.0, 0.0],  # tilt added while waiting for the drop and in flight (sin(tilt), image axes): the
+                              # plate is levelled from the ball at 8.26 cm, and is not level at the waiting
+                              # height. Measured from the ball's sideways kick at contacts (2026-12-09: the
+                              # first contact, no tilt asked, threw the ball +170..220 mm/s in y on every drop)
     "steer_freeze_s": 0.10,   # the tilt is held from this long before the predicted contact (the plate's delay)
 }
 
@@ -921,7 +925,8 @@ class Bouncer:
                 self._ready_n = 0
 
         if self.state in ("READY", "FLIGHT"):
-            ux, uy = ux + self.level_u[0], uy + self.level_u[1]
+            fb = c.get("fly_bias_u") or (0.0, 0.0)
+            ux, uy = ux + self.level_u[0] + fb[0], uy + self.level_u[1] + fb[1]
         self.h = h
         self._log(now, valid, x, y, r, z, ux, uy)
         return ux, uy, h
