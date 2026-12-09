@@ -57,7 +57,7 @@
   "e_plain": 0.75,
   "push_lead_s": 0.11,
   "push_dead_s": 0.05,
-  "push_down_s": 0.04,
+  "push_down_s": -0.03,
   "push_min_up_s": 0.08,
   "lash": "none",
   "steer_freeze_s": 0.1,

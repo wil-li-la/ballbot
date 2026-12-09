@@ -17,7 +17,8 @@ What changed today, and what each did:
 |---|---|
 | Level learned from the ball at the drop height at every start (was a fixed tilt) | Bounces per drop: median 4 -> 9. The ball no longer leaves to one side from the first contact |
 | UP sent 0.11 s before the contact (was 0.16): the plate's speed peaks ~104 ms after UP at every period (`docs/runs/2026-12-09-heave-sweep`) | The peak falls on the contact (median 0 ms). Flight time / the one before: 0.83 -> 0.85-0.88 |
-| DOWN sent 40 ms after the contact (was 20 ms before) | No clear gain |
+| DOWN sent 40 ms after the contact (was 20 ms before) | No clear gain; the plate was still 3-5 mm up at the next UP. Back to before the contact (-30 ms) in the afternoon: flight time / the one before 0.93-0.95 at flights over 0.22 s (`docs/runs/2026-12-09-bounce-new-room`) |
+| Colour detector: only a blob inside the ring can be the ball (another room: a brown door was taken for the ball) | 0 false reports of 2,826; 10 or more bounces in 5 of 9 drops (13 11 1 7 11 10 8 3 10) |
 | Sticker feedback off; the leg-line fit from heights removed | They tilted the plate (phantom stickers) and drove the legs to 66-74 deg |
 
 Open, in order:

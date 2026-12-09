@@ -558,11 +558,22 @@ class Camera:
         h, w = image.shape[:2]
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         core = cv2.inRange(hsv, *self.ball_hsv_core)
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(core, connectivity=8)
         if n < 2:
             return None
-        k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        if stats[k, cv2.CC_STAT_AREA] < 0.4 * math.pi * self.ball_min_r ** 2:
+        # Only what shows inside the ring can be the ball: a ball over the plate is further from the lens
+        # than the ring, so it is always seen within it (the shape detector has the same rule). 2026-12-09,
+        # another room: a brown door beyond the ring, ~100 px of the ball's colour at (260, 26), was the
+        # biggest blob whenever the hand covered the real ball; it read as a ball held 25 cm up and
+        # started attempts by itself.
+        if self.plate is not None and self.plate.valid:
+            pcx, pcy, pr = self.plate.cx, self.plate.cy, self.plate.r
+        else:
+            (pcx, pcy), pr = self.roi_center, self.roi_radius
+        on_plate = (cents[1:, 0] - pcx) ** 2 + (cents[1:, 1] - pcy) ** 2 < pr * pr
+        areas = np.where(on_plate, stats[1:, cv2.CC_STAT_AREA], 0)
+        k = 1 + int(np.argmax(areas))
+        if areas[k - 1] < 0.4 * math.pi * self.ball_min_r ** 2:
             return None
         # the ball = its core blob plus the rim-coloured pixels within 2 px of it, worked out in the
         # blob's bounding box only
