@@ -40,12 +40,12 @@ The camera (Camera Module 3 **Wide**, imx708_wide, plus a 0.4x clip lens) sits o
 
 **Run** (on the Pi, from `ballbot/`):
 `BALLBOT_TRACE=/tmp/trace.csv BALLBOT_HW=1 BALLBOT_DEBUG=1 BALLBOT_STREAM_PORT=8000 PYTHONPATH=src .venv/bin/python -m ballbot.runtime.main`
-Start it with the plate empty and put the ball on after `[AUTOCAL] applied ...`. The debug stream is at `http://<pi>:8000/`. The trace logs, per step: ball, prediction, velocity, tilt and plate ring.
+Start it with the plate empty and put the ball on after `[AUTOCAL] applied ...`. The debug stream is at `http://<pi>:8000/`; `scripts/demo.sh <mode>` also starts the dashboard (camera, sense charts, act / plan charts) on the Pi's screen and at `http://<pi>:8001/`. The trace logs, per step: ball, prediction, velocity, tilt and plate ring.
 
 **Status (2026-12-05):**
 - Measured: the ball holds at ~2 mm from centre with residual motion ~0.4 mm.
 - Inferred: the last ~2 mm is within the ball's static friction (≲1 deg tilt does not move it), and a stronger integral term then stick-slips the ball off the plate, so `ki` stays small.
-- Next goals: 10 laps on a 5 cm circle, then 10 bounces.
+- Next goals: 10 laps on a 5 cm circle (done, PRs #8/#10), then 10 bounces: `scripts/demo.sh bounce` (colour detection, one delay-compensated push per contact, `config/bounce.json`); status and the plate measurements are in [docs/bounce-plan.md](docs/bounce-plan.md). Not yet sustained.
 - Camera-only live view (no servos): `PYTHONPATH=src python3 -m ballbot.tools.liveview`.
 
 # Ballbot – Ball Balancing Robot (Rev 9)

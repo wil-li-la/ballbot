@@ -53,18 +53,42 @@ def run(cam, robot, latency, log=print):
     if cam.plate is None:
         log("[AUTOCAL] no plate_radius_mm in config/camera.json: skipped")
         return out
+    # Always arrive from below: the plate keeps ~5 mm of lost motion on a reversal, per leg, so where it
+    # rests (height and lean) depends on where it came from. Level-commanded and empty, its ring centre
+    # was found anywhere within 15 px from one start to the next (2026-12-07), and the setpoint with it.
+    # ... from well below: 1.5 cm, three times the lost motion, or a plate that was resting higher
+    # hardly comes down (0.8 cm left the centre 6 px and the radius 8 % off after a start from above)
+    robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT - 1.5)
+    end = time.perf_counter() + 0.8
+    while time.perf_counter() < end:
+        _frame(cam)
     robot.Goto_N_time_spherical(0.0, 0.0, HEIGHT)
 
-    # 1. Rest: ring with the plate commanded level
+    # 1. Rest: ring with the plate commanded level. Exposure is frozen first: the empty-plate view taken
+    # below is compared with every later frame (the 0.6 s that follow let the frozen settings take effect).
+    ctl = cam.lock_exposure()
+    log(f"[AUTOCAL] exposure locked: {ctl['ExposureTime']} us, gain {ctl['AnalogueGain']:.2f} "
+        f"(digital was {ctl['digital_gain']:.2f}), colour gains {[round(v, 2) for v in ctl.get('ColourGains', ())]}, "
+        f"lux {ctl['lux']}" + ("" if ctl["settled"] else "  WARN auto exposure had not settled in 4 s"))
     end = time.perf_counter() + 0.6
     while time.perf_counter() < end:
         _frame(cam)
-    rest, balls = [], 0
+    rest, balls, frames, seen = [], 0, [], []
+    cam.background = None                      # this is where the empty-plate view is taken
     for _ in range(30):
         _, img = _frame(cam)
         if cam.plate.valid:
             rest.append((cam.plate.cx, cam.plate.cy, cam.plate.r))
-        balls += int(cam.coordinate(img)[2])
+        frames.append(img)
+        if cam.coordinate(img)[2]:
+            balls += 1
+            seen.append((cam.last_xy[0], cam.last_xy[1], cam.last_radius))
+    # The empty-plate view the detector compares every later frame with (camera.py set_background).
+    # If something ball-sized is already reported, its place is left unknown rather than called empty.
+    noise = cam.set_background(frames, unknown=[tuple(np.median(np.array(seen), axis=0))] if balls > 5 else ())
+    out["background"] = {"noise_grey": round(noise, 2), "threshold_grey": round(cam.bg_thr, 1), "unknown": balls > 5}
+    log(f"[AUTOCAL] empty-plate view kept (noise {noise:.1f} grey, a pixel changed = {cam.bg_thr:.0f} grey)"
+        + ("; a ball-sized circle is in it: its place is left unknown" if balls > 5 else ""))
     if len(rest) < 20:
         log(f"[AUTOCAL] ring found in {len(rest)}/30 frames: skipped, config values kept")
         return out
@@ -74,7 +98,7 @@ def run(cam, robot, latency, log=print):
     out.update(rest_center_px=[round(cx, 2), round(cy, 2)], ring_radius_px=round(r, 2),
                rest_jitter_px=round(float(np.hypot(*rest[:, :2].std(axis=0))), 2))
     cam.center = cam.roi_center = (int(round(cx)), int(round(cy)))
-    cam.plate.r0 = r
+    cam.plate.r0, cam.plate.c0 = r, (cx, cy)
     out["applied"].append("setpoint")
     scale = cam.plate_radius_mm / r
     out["mm_per_px"] = round(float(scale), 4)

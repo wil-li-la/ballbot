@@ -1,0 +1,5 @@
+{
+  "measured": "void 2026-12-08",
+  "rows": [],
+  "note": "emptied 2026-12-08: the rows learned at 14:49 belonged to the common lost-motion model and tilted the plate 7-11 deg once each leg had its own model. Learn again with demo.sh heave (balance + level) if a ball shows it is needed."
+}
