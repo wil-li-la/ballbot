@@ -59,6 +59,7 @@
   "push_dead_s": 0.05,
   "push_down_s": -0.03,
   "push_min_up_s": 0.08,
+  "push_min_down_s": 0.15,
   "lash": "none",
   "steer_freeze_s": 0.1,
   "drive_layer": "map",

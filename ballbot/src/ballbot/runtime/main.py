@@ -1017,7 +1017,7 @@ def tele_record(now, t_frame, h, theta, phi):
             held = [q for tt, q in tele_pred if tt <= t_imp - bouncer.cfg["ramp_lag_s"] and abs(q - t_imp) < 0.2]
             err = (held[-1] - t_imp) if held else None
         tele_bounces.append({"n": bouncer.count, "t": t_imp, "T": (t_imp - prev) if prev else None, "err": err,
-                             "up": p["up"] if p else None, "lead": (t_imp - p["up"]) if (p and p["up"]) else None,
+                             "up": p["up"] if p else None, "skip": bool(p and p.get("skip")), "lead": (t_imp - p["up"]) if (p and p["up"]) else None,
                              "moved": None, "u": None, "u_done": False})
         tele_impacts.append(t_imp)
     tele_state["count"] = bouncer.count

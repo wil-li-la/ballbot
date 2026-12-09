@@ -155,6 +155,13 @@ DEFAULTS = {
                               #   -0.03 (UP held ~92 ms):  0.93-0.95, plate 64-75 mm/s (other room, other level)
                               # (docs/runs/2026-12-09-bounce-down-level, 2026-12-09-bounce-new-room)
     "push_min_up_s": 0.08,    # an UP command lasts at least this long
+    "push_min_down_s": 0.15,  # an UP goes out only when the plate has been told DOWN at least this long before;
+                              # otherwise that contact gets no push and the plate stays down for the next one.
+                              # 2026-12-09 (both runs, 130 pushes): UP held 80-140 ms, the plate's travel by
+                              # the time since the DOWN before it: < 60 ms 1-2 mm (21 of 42 under 2 mm),
+                              # 60-100 ms ~2 mm (12 of 24), 100-150 ms 4-6 mm (7 of 28), > 150 ms 4-6 mm
+                              # (3 of 36): the plate had not come down and turned round (lost motion) yet,
+                              # and the next 90 ms UP was used up by the delay before it moved
     # The level at the waiting height, measured at every start (user, 2026-12-09: the plate tilted the moment it
     # went down from the levelling height; a fixed tilt added there, fly_bias_u, was 1.7 deg off a few hours
     # later: with no steering the ball got +0.9 / -1.4 deg at every contact, 43 of 48 landings on one side).
@@ -468,7 +475,7 @@ class Bouncer:
         if p is not None and p["up"] is not None:
             note += f" push: up {1000 * (t_imp - p['up']):.0f} ms before, predicted {1000 * (p['t_hat'] - t_imp):+.0f} ms off"
         elif self.count >= 2:
-            note += " push: NONE" + (" (too late)" if p is not None else "")
+            note += " push: NONE" + ((" (plate resting)" if p.get("skip") else " (too late)") if p is not None else "")
         return note
 
     def _push_height(self, t, commit):
@@ -487,10 +494,17 @@ class Bouncer:
                 if k < 2 or k <= self.count or t_k is None or t < t_k - c["push_lead_s"] - 0.009:
                     continue
                 late = t >= t_k - c["push_dead_s"] + 0.03        # the plate could not even start in time
-                p = {"up": None if late else t, "dn": t if late else None, "t_hat": t_k}
+                # the plate must be down and settled first: a push still up, or a DOWN too recent, = no push
+                prev = [q for kk, q in self.push_log.items() if kk < k and q["up"] is not None]
+                still_up = any(q["dn"] is None for q in prev)
+                last_dn = max((q["dn"] for q in prev if q["dn"] is not None), default=None)
+                rest = still_up or (last_dn is not None and t - last_dn < c["push_min_down_s"])
+                skip = late or rest
+                p = {"up": None if skip else t, "dn": t if skip else None, "t_hat": t_k, "skip": rest and not late}
                 if commit:
                     self.push_log[k] = p
-                    self.event += f" up#{k} lead={t_k - t:.3f}" + (" TOO LATE" if late else "")
+                    self.event += (f" up#{k} lead={t_k - t:.3f}" + (" TOO LATE" if late else "")) if not rest or late \
+                        else f" skip#{k} (plate down {1000 * (t - last_dn) if last_dn is not None and not still_up else 0:.0f} ms)"
             if p["dn"] is not None:
                 continue
             tk = t_k if t_k is not None else p["t_hat"]

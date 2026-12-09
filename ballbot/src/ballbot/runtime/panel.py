@@ -204,6 +204,8 @@ def _act(s, w, marks):
         # on time = sent early enough for the plate to be moving, and not so early that it has finished
         if r["n"] < 2:
             verdict, col = "(first)", (150, 150, 150)
+        elif r["lead"] is None and r.get("skip"):
+            verdict, col = "rest", (150, 150, 150)
         elif r["lead"] is None:
             verdict, col = "NO PUSH", (60, 60, 255)
         elif dead + 0.01 <= r["lead"] <= lead + 0.08:
