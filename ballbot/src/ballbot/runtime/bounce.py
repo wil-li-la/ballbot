@@ -971,8 +971,13 @@ class Bouncer:
                 self._ready_n = 0
 
         if self.state in ("READY", "FLIGHT"):
+            ux, uy = ux + self.level_u[0], uy + self.level_u[1]
+        # fly_bias_u belongs to the low heights, whatever the state: added only in READY / FLIGHT (first
+        # version, 2026-12-09) it jumped two corners 4-6 mm every time the held ball was found or lost
+        # (WAIT <-> READY, 9 times in 134 s), a kick just before the drop.
+        if h != c["h_rest"]:
             fb = c.get("fly_bias_u") or (0.0, 0.0)
-            ux, uy = ux + self.level_u[0] + fb[0], uy + self.level_u[1] + fb[1]
+            ux, uy = ux + fb[0], uy + fb[1]
         self.h = h
         self._log(now, valid, x, y, r, z, ux, uy)
         return ux, uy, h
