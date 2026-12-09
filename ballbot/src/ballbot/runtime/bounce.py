@@ -152,6 +152,15 @@ DEFAULTS = {
                               # plate is levelled from the ball at 8.26 cm, and is not level at the waiting
                               # height. Measured from the ball's sideways kick at contacts (2026-12-09: the
                               # first contact, no tilt asked, threw the ball +170..220 mm/s in y on every drop)
+    # Legs measured at every start (user, 2026-12-09: the plate tilted the moment it went down from the
+    # levelling height). After the level is learned at h_rest the plate goes down through these heights with
+    # the ball still balanced on it; at each one the servo angles that hold the ball still (= a level plate)
+    # and the plate's real height (ring) are recorded, and each leg's line (servo deg -> mm) is fitted from
+    # them (main.py cal_lines). [] = off.
+    "cal_heights": [7.9, 7.5, 7.1],
+    "cal_settle_s": 1.5,      # after arriving at a height, before recording
+    "cal_collect_s": 4.0,     # recorded time per height with the ball within cal_near_mm of the centre
+    "cal_near_mm": 15.0,
     "steer_freeze_s": 0.10,   # the tilt is held from this long before the predicted contact (the plate's delay)
 }
 
@@ -255,6 +264,11 @@ class Bouncer:
         self.level_stamp = 0                  # counts the steady windows since the level was learned
         self._level_prev = None
         self.level_u = (0.0, 0.0)             # tilt (sin, image axes) that holds a resting ball still at this height
+        self.cal_i = 0                        # legs' measurement: the next height's index (0 = h_rest)
+        self.cal_collect_i = None             # index being recorded on this frame, or None
+        self._cal_t0 = None
+        self._cal_acc = 0.0
+        self._cal_last = 0.0
         self.t_sine0 = 0.0                    # the commanded sine's zero phase (rising through mid)
         self.z_max = None                     # highest z since the last impact
         self.steer_until = None
@@ -591,6 +605,25 @@ class Bouncer:
             return min(c["ramp_stroke_mm"], 0.5 * c["ramp_speed_mm_s"] * (self.T_pred or 0.25))
         return 2.0 * c["sine_a_mm"] * c["sine_gain"] if self.sine else (c["h_top"] - c["h_base"]) * 10.0
 
+    def cal_heights(self):
+        """Heights (cm) of the legs' measurement at a start: h_rest first, then cal_heights going down."""
+        hs = list(self.cfg.get("cal_heights") or [])
+        return [self.cfg["h_rest"]] + hs if hs else []
+
+    def _cal_step(self, now, xm, ym):
+        """One frame of the legs' measurement at height cal_i: settle, then record (main.py reads
+        cal_collect_i) until cal_collect_s of frames with the ball near the centre are in."""
+        c = self.cfg
+        if self._cal_t0 is None:
+            self._cal_t0, self._cal_acc, self._cal_last = now, 0.0, now
+        if now - self._cal_t0 >= c["cal_settle_s"] and math.hypot(xm, ym) <= c["cal_near_mm"]:
+            self.cal_collect_i = self.cal_i
+            self._cal_acc += min(now - self._cal_last, 0.05)
+        self._cal_last = now
+        if self._cal_acc >= c["cal_collect_s"]:
+            self.cal_i += 1
+            self._cal_t0 = None
+
     def _learn_level(self, pid_cmd, xm, ym):
         """The balance PID's mean command while it holds the ball near the centre is the tilt that levels
         the plate at this height (the servo offsets were set at 8.26 cm; a recorded ball rolled off at
@@ -694,6 +727,7 @@ class Bouncer:
         measured from it). Both on the time.perf_counter clock."""
         c = self.cfg
         self.event = ""
+        self.cal_collect_i = None
         tm = now if t_meas is None else t_meas
         self._tm = tm
         z = self._height(r) if (valid and r) else None
@@ -713,15 +747,27 @@ class Bouncer:
                 ux, uy = pid_cmd                               # ball on the plate: balance it ...
                 h = c["h_rest"]                                # ... at the balance mode's height: at the low
                 self._t_bal = now                              # waiting height no corner can go down to tilt
-                if c["level_first"] and not self.level_ok:
-                    self.message = f"levelling with the ball ({min(self._level_n, 3)}/3): leave it on the plate"
+                hs = self.cal_heights()
+                if not self.level_ok:
+                    if c["level_first"]:
+                        self.message = f"levelling with the ball ({min(self._level_n, 3)}/3): leave it on the plate"
+                    else:
+                        self.message = "level OK: pick the ball up to start"
+                    self._learn_level(pid_cmd, xm, ym)
+                elif self.cal_i < len(hs):
+                    h = hs[self.cal_i]
+                    self.message = f"measuring the legs with the ball ({self.cal_i + 1}/{len(hs)}): leave it on the plate"
+                    self._cal_step(now, xm, ym)
                 else:
                     self.message = "level OK: pick the ball up to start"
+                    if not hs:
+                        self._learn_level(pid_cmd, xm, ym)     # (with the legs measured the lines stay as fitted)
                 self._ready_n = 0
-                self._learn_rest(r)
-                self._learn_level(pid_cmd, xm, ym)
-            elif c["level_first"] and not self.level_ok:
+                if h == c["h_rest"]:
+                    self._learn_rest(r)
+            elif (c["level_first"] and not self.level_ok) or (self.level_ok and self.cal_i < len(self.cal_heights())):
                 self._ready_n = 0
+                self._cal_t0 = None
                 self.message = "put the ball on the plate first: it levels the plate"
             elif z is not None and c["hand_z_mm"][0] <= z <= c["hand_z_mm"][1]:
                 # the ball held in the fingertips (~15 cm up): a circle of that size, seen steadily

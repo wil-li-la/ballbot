@@ -626,6 +626,51 @@ def use_drive():
 # lies still, the servo angles that hold it are the level plate at 8.26 cm: they become each line's angle
 # at 0 mm.
 _bal = {"on": False, "stamp": 0}
+_cal = {"rows": [], "done": False}
+CAL_MM_PER_DEG = (-1.6, -0.2)          # a fitted line outside this is not believed
+
+
+def cal_lines(now):
+    """Each leg's line (servo deg -> corner mm, 0 = 8.26 cm) from this start's measurement with the ball
+    balanced at a few heights (bounce.py cal_heights). A ball lying still means a level plate, so at each
+    height all three corners are at the plate's height (from the ring's radius), and the servo angles sent
+    there are the legs' angles for that height."""
+    b = bouncer
+    if b.cal_collect_i is not None and cam.plate is not None and cam.plate.valid and robot.last_servo is not None:
+        _cal["rows"].append((b.cal_collect_i, cam.plate.r) + tuple(robot.last_servo))
+    n = len(b.cal_heights())
+    if _cal["done"] or n == 0 or b.cal_i < n:
+        return
+    _cal["done"] = True
+    pts = []
+    for i in range(n):
+        rows = sorted(r[1:] for r in _cal["rows"] if r[0] == i)
+        if len(rows) < 20:
+            print(f"[CAL] height {i + 1}/{n}: only {len(rows)} frames, lines kept", flush=True)
+            return
+        med = lambda j: sorted(r[j] for r in rows)[len(rows) // 2]
+        pts.append((med(0), [sum(r[j] for r in rows) / len(rows) for j in (1, 2, 3)]))
+    r0 = pts[0][0]
+    zs = [RING_Z0_MM * (r0 / r - 1.0) for r, _ in pts]
+    mz = sum(zs) / n
+    szz = sum((z - mz) ** 2 for z in zs)
+    new = []
+    for j in range(3):
+        ds = [p[1][j] for p in pts]
+        md = sum(ds) / n
+        slope = sum((z - mz) * (d - md) for z, d in zip(zs, ds)) / szz     # deg per mm
+        k_ = 1.0 / slope if abs(slope) > 1e-6 else 0.0
+        new.append((md - slope * mz, k_))
+    print("[CAL] plate mm " + " ".join(f"{z:+.1f}" for z in zs) + " | servo deg per leg: "
+          + " / ".join(" ".join(f"{p[1][j]:.1f}" for p in pts) for j in range(3)), flush=True)
+    if not all(CAL_MM_PER_DEG[0] <= k_ <= CAL_MM_PER_DEG[1] for _, k_ in new) or zs[-1] > -5.0:
+        print(f"[CAL] fit {[(round(a, 1), round(k_, 3)) for a, k_ in new]} not believable: lines kept", flush=True)
+        return
+    old = leg_map.line
+    leg_map.line = new
+    _drv["corr"] = [0.0, 0.0, 0.0]
+    print("[CAL] lines (deg at 0 mm, mm/deg) " + " ".join(f"({a:.1f}, {k_:.3f})" for a, k_ in old)
+          + " -> " + " ".join(f"({a:.1f}, {k_:.3f})" for a, k_ in new), flush=True)
 LEVEL_FROM_BALL_S = 1.5
 LEVEL_FROM_BALL_MAX_DEG = 12.0
 
@@ -768,7 +813,9 @@ def update_robot_pos(x_t, y_t, x, y, valid, t_frame=None):
             # the ball. The resting ball is balanced through the lines, at 8.26 cm.)
             if bouncer.level_stamp != _bal["stamp"]:
                 _bal["stamp"] = bouncer.level_stamp
-                lines_from_ball(now)
+                if bouncer.cal_i == 0:              # (once the legs are being measured the lines are the fit's)
+                    lines_from_ball(now)
+            cal_lines(now)
             bouncer.level_u = (0.0, 0.0)            # the level is in the lines, not added as a tilt
         if DRIVE_LAYER == "map" and now - _drv.setdefault("start", now) < DRIVE_START_LEVEL_S:
             ux, uy, h = 0.0, 0.0, HEAVE_H0          # level first, where the stickers correct the rest pose

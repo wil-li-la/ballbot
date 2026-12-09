@@ -61,7 +61,8 @@
   "push_min_up_s": 0.08,
   "lash": "none",
   "steer_freeze_s": 0.1,
-  "fly_bias_u": [0.019, -0.05],
+  "fly_bias_u": [0.0, 0.0],
+  "cal_heights": [7.9, 7.5, 7.1],
   "drive_layer": "map",
   "drive_tilt_gain": [
     1.0,
